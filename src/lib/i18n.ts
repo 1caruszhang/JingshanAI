@@ -171,6 +171,13 @@ export const i18n = {
     factReviewAll: '全部',
     factReviewConfidence: '置信度',
     factReviewNaturalLanguageHint: '例如：第2条改成24小时热线，其它确认',
+    // Evidence tiers — doc/inferred_facts_design.md
+    evidenceTierVerbatim: '原文',
+    evidenceTierSynthesized: '归纳',
+    evidenceTierInferred: '推断',
+    evidenceInferenceBasis: '推断依据',
+    evidenceInferenceBasisTitle: '推断依据',
+    evidenceInferredHighRiskHint: '此为推断类高风险内容，需编辑核实后才能确认',
 
     // Project
     projectName: '项目名称',
@@ -535,6 +542,13 @@ export const i18n = {
     factReviewAll: 'All',
     factReviewConfidence: 'Confidence',
     factReviewNaturalLanguageHint: 'e.g. Change item 2 to 24h hotline, confirm others',
+    // Evidence tiers — doc/inferred_facts_design.md
+    evidenceTierVerbatim: 'Verbatim',
+    evidenceTierSynthesized: 'Synthesized',
+    evidenceTierInferred: 'Inferred',
+    evidenceInferenceBasis: 'Inference basis',
+    evidenceInferenceBasisTitle: 'Inference basis',
+    evidenceInferredHighRiskHint: 'This is an inferred high-risk field — edit and verify before confirming',
 
     // Project
     projectName: 'Project Name',

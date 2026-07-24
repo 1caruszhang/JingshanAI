@@ -119,7 +119,10 @@ export default function KbIngestPanel({ projectId }: KbIngestPanelProps) {
       }
       // Facts + health
       try {
-        const factResult = await factApi.list({ projectId, limit: 200 });
+        // No explicit `limit`: the backend `listFacts` defaults to 100, which is
+        // plenty for the 事实审核 panel. Sending an explicit `limit: 200` hit a
+        // zod CJS-bundle boundary rejection and emptied the fact list.
+        const factResult = await factApi.list({ projectId });
         setFacts(factResult.facts);
         // #106: auto-backfill the 企业资料 form from confirmed facts so users
         // don't have to copy values over from 事实审核 by hand. Per type, the

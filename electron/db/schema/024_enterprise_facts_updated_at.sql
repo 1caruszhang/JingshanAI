@@ -1,0 +1,12 @@
+-- enterprise_facts: add updated_at
+--
+-- `factRepository.updateFactStatus` / `updateFactValue` / `deprecateFact`
+-- set `updated_at = datetime('now')` on every review transition (confirm,
+-- reject, modify-and-confirm, deprecate), but the column was never created:
+-- 010_cleanup_legacy.sql rebuilt the table without it and 014_fact_extraction.sql
+-- added the other audit columns (reviewed_at, reviewed_by, review_metadata_json,
+-- replaces_fact_id, extracted_json) but missed updated_at. The missing column
+-- made `fact:confirm` / `fact:reject` / `fact:modifyAndConfirm` throw
+-- `SqliteError: no such column: updated_at`, blocking the entire 事实审核 flow.
+-- Add it nullable TEXT, populated by the UPDATE statements themselves.
+ALTER TABLE enterprise_facts ADD COLUMN updated_at TEXT;

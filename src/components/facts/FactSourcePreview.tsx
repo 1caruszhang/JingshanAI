@@ -3,6 +3,7 @@ import {Card, CardContent, CardHeader, CardTitle} from '@/components/ui/card';
 import {Badge} from '@/components/ui/badge';
 import {cn} from '../../lib/utils';
 import type {EnterpriseFact} from '../../types/domain';
+import {getReasoningNote} from '../../types/domain';
 
 interface FactSourcePreviewProps {
   fact: EnterpriseFact;
@@ -13,14 +14,23 @@ interface FactSourcePreviewProps {
 export default function FactSourcePreview({fact, chunkText, typeLabel}: FactSourcePreviewProps) {
   const {t, cls} = useTheme();
 
+  // For inferred facts with no source_quote, fall back to the reasoning_note
+  // as the "inference basis" instead of the empty-source fallback string.
+  const isInferred = fact.evidence_tier === 'inferred';
+  const note = getReasoningNote(fact);
   const highlighted = chunkText
     ? highlightQuote(chunkText, fact.source_quote)
-    : fact.source_quote ?? t.factReviewNoSource;
+    : fact.source_quote ??
+      (isInferred && note ? `${t.evidenceInferenceBasis ?? '推断依据'}：${note}` : t.factReviewNoSource);
 
   return (
     <Card className={cls('border-0 shadow-none', 'bg-transparent')}>
       <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-semibold">{t.factReviewSource}</CardTitle>
+        <CardTitle className="text-sm font-semibold">
+          {isInferred && !fact.source_quote
+            ? (t.evidenceInferenceBasisTitle ?? '推断依据')
+            : t.factReviewSource}
+        </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap gap-2">

@@ -1,5 +1,5 @@
 import {getDb} from '../../db/connection.ts';
-import type {EnterpriseFact, FactStatus} from '@/types/domain';
+import type {EnterpriseFact, EvidenceTier, FactStatus} from '@/types/domain';
 
 export interface CreateFactInput {
   project_id: number;
@@ -7,6 +7,7 @@ export interface CreateFactInput {
   fact_key: string;
   fact_value: string;
   confidence: number;
+  evidence_tier?: EvidenceTier | null;
   source_entry_id: number | null;
   source_chunk_id: number | null;
   source_quote: string | null;
@@ -30,11 +31,11 @@ export function createFact(input: CreateFactInput): EnterpriseFact {
   const result = db
     .prepare(
       `INSERT INTO enterprise_facts (
-         project_id, fact_type, fact_key, fact_value, confidence,
+         project_id, fact_type, fact_key, fact_value, confidence, evidence_tier,
          source_entry_id, source_chunk_id, source_quote,
          extraction_model, extraction_prompt_version, status,
          replaces_fact_id, extracted_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
     )
     .run(
       input.project_id,
@@ -42,6 +43,7 @@ export function createFact(input: CreateFactInput): EnterpriseFact {
       input.fact_key,
       input.fact_value,
       input.confidence,
+      input.evidence_tier ?? 'verbatim',
       input.source_entry_id ?? null,
       input.source_chunk_id ?? null,
       input.source_quote ?? null,

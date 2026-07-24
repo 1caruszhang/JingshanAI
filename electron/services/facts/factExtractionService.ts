@@ -179,13 +179,14 @@ function insertCandidatesAsFacts(
 
   const insert = db.transaction(() => {
     for (const c of candidates) {
-      const entryId = chunkIdToEntryId.get(c.source_chunk_id) ?? null;
+      const entryId = c.source_chunk_id !== null ? (chunkIdToEntryId.get(c.source_chunk_id) ?? null) : null;
       const createInput: CreateFactInput = {
         project_id: projectId,
         fact_type: c.fact_type,
         fact_key: c.fact_type,
         fact_value: c.normalized_value ?? c.fact_value,
         confidence: c.confidence,
+        evidence_tier: c.evidence_tier,
         source_entry_id: entryId,
         source_chunk_id: c.source_chunk_id,
         source_quote: c.source_quote,

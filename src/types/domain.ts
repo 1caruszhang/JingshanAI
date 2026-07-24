@@ -121,6 +121,8 @@ export interface EnterpriseFact {
   fact_key: string;
   fact_value: string | null;
   confidence: number;
+  /** Evidence tier — how the fact was derived. See doc/inferred_facts_design.md */
+  evidence_tier: EvidenceTier | null;
   source_entry_id: number | null;
   source_chunk_id: number | null;
   source_quote: string | null;
@@ -135,14 +137,55 @@ export interface EnterpriseFact {
   created_at: string;
 }
 
+/**
+ * 事实的证据层级，决定置信度分档与高风险衔接。
+ * - verbatim: 原文直取（source_quote 必须可溯源）
+ * - synthesized: 原文归纳（source_quote 必须非空，可多段）
+ * - inferred: 推断（source_quote 可空，靠 reasoning_note 说明依据）
+ * 详见 doc/inferred_facts_design.md
+ */
+export type EvidenceTier = 'verbatim' | 'synthesized' | 'inferred';
+
+/**
+ * Fact types that, when inferred (not sourced), may NOT be confirmed directly
+ * into the article pipeline — the user must edit (modifyAndConfirm) first.
+ * The single source of truth shared by backend (confirmFacts gate) and renderer
+ * (FactCard UI). See doc/inferred_facts_design.md §5.
+ */
+export const INFER_BLOCKED_FACT_TYPES: ReadonlySet<string> = new Set([
+  'core_advantages',
+  'trust_backing',
+  'customer_cases',
+]);
+
+/**
+ * Extracts reasoning_note from a fact's extracted_json blob. reasoning_note is
+ * stored inside the raw candidate (not a dedicated DB column), so both the
+ * FactCard and FactSourcePreview read it out here — shared to avoid duplication.
+ */
+export function getReasoningNote(fact: {extracted_json?: string | null}): string | null {
+  if (!fact.extracted_json) return null;
+  try {
+    const parsed = JSON.parse(fact.extracted_json) as {reasoning_note?: unknown};
+    const note = parsed.reasoning_note;
+    return typeof note === 'string' && note.trim() ? note.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 // 事实抽取输出（DeepSeek JSON Output）
 export interface ExtractedFactCandidate {
   fact_type: string;
   fact_value: string;
   normalized_value?: string;
-  source_chunk_id: number;
-  source_quote: string;
+  evidence_tier: EvidenceTier;
+  /** verbatim/synthesized 必须非空；inferred 可空 */
+  source_chunk_id: number | null;
+  /** verbatim/synthesized 必须非空且可溯源；inferred 可空（为推断依据而非直接佐证） */
+  source_quote: string | null;
   confidence: number;
+  /** inferred 类必填，说明推断依据 */
   reasoning_note?: string;
 }
 

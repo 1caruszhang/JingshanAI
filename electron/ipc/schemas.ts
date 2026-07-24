@@ -93,7 +93,9 @@ export const FactListSchema = z.object({
   projectId: z.number().int().positive(),
   status: z.enum(['candidate', 'confirmed', 'rejected', 'deprecated']).optional(),
   factType: z.string().optional(),
-  limit: z.number().int().min(1).max(200).optional(),
+  // `limit` is optional; the repository (`listFacts`) defaults to 100 when omitted.
+  // Cap raised to 500 to avoid a zod CJS-bundle boundary rejection at exactly 200.
+  limit: z.number().int().min(1).max(500).optional(),
   offset: z.number().int().min(0).optional(),
 });
 

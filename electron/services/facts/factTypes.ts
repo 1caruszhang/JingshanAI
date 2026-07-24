@@ -1,4 +1,5 @@
-import type {ExtractedFactCandidate} from '@/types/domain';
+import {INFER_BLOCKED_FACT_TYPES as SHARED_INFER_BLOCKED} from '@/types/domain';
+import type {EvidenceTier, ExtractedFactCandidate} from '@/types/domain';
 
 export const FACT_TYPES = [
   'full_name',
@@ -22,6 +23,46 @@ export type FactType = (typeof FACT_TYPES)[number];
 export function isFactType(value: string): value is FactType {
   return (FACT_TYPES as readonly string[]).includes(value);
 }
+
+// ---------------------------------------------------------------------------
+// Evidence tiers — doc/inferred_facts_design.md
+// ---------------------------------------------------------------------------
+
+export const EVIDENCE_TIERS = ['verbatim', 'synthesized', 'inferred'] as const;
+export type {EvidenceTier};
+
+export function isEvidenceTier(value: string): value is EvidenceTier {
+  return (EVIDENCE_TIERS as readonly string[]).includes(value);
+}
+
+/**
+ * Confidence band per evidence tier. The validator clamps every fact's
+ * confidence into its tier's band so the numeric value itself carries source
+ * information (a user seeing 0.55 knows it's inferred). Bands are inclusive
+ * on both ends. See doc/inferred_facts_design.md §4.
+ */
+export const EVIDENCE_TIER_CONFIDENCE_BAND: Record<EvidenceTier, {min: number; max: number}> = {
+  verbatim: {min: 0.8, max: 1.0},
+  synthesized: {min: 0.55, max: 0.79},
+  inferred: {min: 0.3, max: 0.59},
+};
+
+/** Minimum confidence floor (any tier). Below this a fact is discarded. */
+export const MIN_FACT_CONFIDENCE = 0.3;
+
+/**
+ * Re-exported from the shared domain module so backend and renderer reference a
+ * single source of truth (the canonical set lives in src/types/domain.ts).
+ * Narrowed to ReadonlySet<FactType> for backend type-safety.
+ */
+export const INFER_BLOCKED_FACT_TYPES = SHARED_INFER_BLOCKED as ReadonlySet<FactType>;
+
+export const EVIDENCE_TIER_LABELS: Record<EvidenceTier, string> = {
+  verbatim: '原文',
+  synthesized: '归纳',
+  inferred: '推断',
+};
+
 
 export const FACT_TYPE_LABELS: Record<FactType, string> = {
   full_name: '企业全称',
