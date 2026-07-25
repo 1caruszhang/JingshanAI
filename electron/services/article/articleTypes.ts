@@ -7,6 +7,31 @@ export type SupportArticleType =
   | 'case_study'
   | 'solution_guide';
 
+/**
+ * 文章生成态（agent_artifacts.status）。T1 (#121) 双列状态机的生成列。
+ * 与旧 {@link ArticleStatus}（7 值混合）并存：本类型是 transitionArticle 校验的新权威。
+ */
+export type ArticleGenStatus = 'generating' | 'draft' | 'failed';
+
+/**
+ * 文章审核态（agent_artifacts.review_status）。T1 (#121) 双列状态机的审核列。
+ * 仅 status='draft' 可进入审核链；被拒态（*_rejected）可回 pending 重审，不锁死。
+ */
+export type ReviewStatus =
+  | 'pending'
+  | 'claim_reviewed'
+  | 'claim_rejected'
+  | 'geo_reviewed'
+  | 'geo_rejected'
+  | 'approved'
+  | 'rejected';
+
+/**
+ * 文章状态（兼容旧定义，7 值混合生成态+审核态）。
+ * 保留供 {@link updateArticleStatus} / claimReviewService / geoReviewService 等现有调用方
+ * 使用；新代码（transitionArticle / pipeline）用 {@link ArticleGenStatus} + {@link ReviewStatus}
+ * 双列分别表达。前端读点改造完成后可退役。
+ */
 export type ArticleStatus =
   | 'generating'
   | 'failed'
