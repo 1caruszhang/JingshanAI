@@ -134,8 +134,8 @@ check('#27 has_approved_draft unsatisfied returns reason', () => {
 });
 
 check('#27 unknown precondition is fail-open (returns null)', () => {
-  // evidence_pack_available is declared by support-article-generation but
-  // intentionally not implemented in the initial policy — it must not block.
+  // evidence_pack_available was declared by the retired support-article-generation
+  // and is intentionally not implemented in the initial policy — it must not block.
   if (evaluatePrecondition('evidence_pack_available', EMPTY) !== null) {
     throw new Error('unknown precondition should fail-open');
   }
@@ -148,7 +148,7 @@ console.log('\n── checkSkillPreconditions (skill-level) ──────�
 
 check('#27 article-generation blocked when confirmed_facts_count = 0', () => {
   withSnapshot(EMPTY, () => {
-    const reason = checkSkillPreconditions('support-article-generation', CONTEXT);
+    const reason = checkSkillPreconditions('consultation-article-generation', CONTEXT);
     if (reason === null || !reason.includes('已确认事实')) {
       throw new Error(`expected facts-block reason, got: ${reason}`);
     }
@@ -159,16 +159,16 @@ check('#27 article-generation blocked when no selected question', () => {
   // facts satisfied, but no selected question — selected_question_exists fires.
   const snap: ProjectStateSnapshot = {...ALL_SATISFIED, hasSelectedQuestion: false};
   withSnapshot(snap, () => {
-    const reason = checkSkillPreconditions('support-article-generation', CONTEXT);
+    const reason = checkSkillPreconditions('consultation-article-generation', CONTEXT);
     if (reason === null || !reason.includes('目标问题')) {
       throw new Error(`expected question-block reason, got: ${reason}`);
     }
   });
 });
 
-check('#27 support-article-generation allowed when all preconditions met', () => {
+check('#27 consultation-article-generation allowed when all preconditions met', () => {
   withSnapshot(ALL_SATISFIED, () => {
-    const reason = checkSkillPreconditions('support-article-generation', CONTEXT);
+    const reason = checkSkillPreconditions('consultation-article-generation', CONTEXT);
     if (reason !== null) {
       throw new Error(`expected null (allowed), got: ${reason}`);
     }
@@ -179,7 +179,7 @@ check('#27 planning skills also gate on selected question', () => {
   const snap: ProjectStateSnapshot = {...ALL_SATISFIED, hasSelectedQuestion: false};
   withSnapshot(snap, () => {
     for (const name of [
-      'support-article-planning',
+      'consultation-article-generation',
       'ranking-article-generation',
       'ranking-article-planning',
     ]) {
@@ -212,7 +212,7 @@ console.log('\n── isActionAllowed (result shape) ─────────
 
 check('#27 isActionAllowed returns {allowed:false, reason} when blocked', () => {
   withSnapshot(EMPTY, () => {
-    const result = isActionAllowed('support-article-generation', CONTEXT);
+    const result = isActionAllowed('consultation-article-generation', CONTEXT);
     if (result.allowed || typeof result.reason !== 'string') {
       throw new Error(`unexpected result: ${JSON.stringify(result)}`);
     }
@@ -221,7 +221,7 @@ check('#27 isActionAllowed returns {allowed:false, reason} when blocked', () => 
 
 check('#27 isActionAllowed returns {allowed:true} when ok', () => {
   withSnapshot(ALL_SATISFIED, () => {
-    const result = isActionAllowed('support-article-generation', CONTEXT);
+    const result = isActionAllowed('consultation-article-generation', CONTEXT);
     if (!result.allowed || result.reason !== undefined) {
       throw new Error(`unexpected result: ${JSON.stringify(result)}`);
     }
@@ -236,8 +236,8 @@ check('#27 getAllowedActions returns non-empty list when state satisfied', () =>
     if (allowed.length === 0) {
       throw new Error('expected non-empty allowed list');
     }
-    if (!allowed.includes('support-article-generation')) {
-      throw new Error('support-article-generation should be allowed when all satisfied');
+    if (!allowed.includes('consultation-article-generation')) {
+      throw new Error('consultation-article-generation should be allowed when all satisfied');
     }
   });
 });
@@ -245,8 +245,8 @@ check('#27 getAllowedActions returns non-empty list when state satisfied', () =>
 check('#27 getAllowedActions excludes article-generation when facts missing', () => {
   withSnapshot(EMPTY, () => {
     const allowed = getAllowedActions(CONTEXT);
-    if (allowed.includes('support-article-generation')) {
-      throw new Error('support-article-generation should be excluded');
+    if (allowed.includes('consultation-article-generation')) {
+      throw new Error('consultation-article-generation should be excluded');
     }
     // Skills with no preconditions should still be present.
     if (!allowed.includes('geo-citation-writer')) {
@@ -260,14 +260,14 @@ console.log('\n── blockHookForRoute + intentRouter integration (方案 A) �
 check('#27 blockHookForRoute produces a working BlockPolicyHook', () => {
   withSnapshot(EMPTY, () => {
     const hook = blockHookForRoute(CONTEXT);
-    const reason = hook('support-article-generation', CONTEXT);
+    const reason = hook('consultation-article-generation', CONTEXT);
     if (reason === null || !reason.includes('已确认事实')) {
       throw new Error(`hook should block, got: ${reason}`);
     }
   });
   withSnapshot(ALL_SATISFIED, () => {
     const hook = blockHookForRoute(CONTEXT);
-    if (hook('support-article-generation', CONTEXT) !== null) {
+    if (hook('consultation-article-generation', CONTEXT) !== null) {
       throw new Error('hook should allow when all satisfied');
     }
   });
@@ -279,7 +279,7 @@ await checkAsync('#27 route() auto-blocks via default policy when no blockHook p
   // and should return {type:'blocked'}.
   await withSnapshotAsync(EMPTY, async () => {
     _resetRouteTable();
-    const result = await route('帮我生成支持类文章', CONTEXT);
+    const result = await route('帮我生成咨询文章', CONTEXT);
     if (result.type !== 'blocked') {
       throw new Error(`expected blocked, got ${JSON.stringify(result)}`);
     }
@@ -290,7 +290,7 @@ await checkAsync('#27 route() auto-blocks via default policy when no blockHook p
 await checkAsync('#27 route() emits skill when preconditions satisfied', async () => {
   await withSnapshotAsync(ALL_SATISFIED, async () => {
     _resetRouteTable();
-    const result = await route('帮我生成支持类文章', CONTEXT);
+    const result = await route('帮我生成咨询文章', CONTEXT);
     if (result.type !== 'skill') {
       throw new Error(`expected skill, got ${JSON.stringify(result)}`);
     }
@@ -303,7 +303,7 @@ await checkAsync('#27 route() explicit blockHook still takes precedence', async 
   await withSnapshotAsync(ALL_SATISFIED, async () => {
     _resetRouteTable();
     const explicitHook = () => 'caller override reason';
-    const result = await route('帮我生成支持类文章', CONTEXT, explicitHook);
+    const result = await route('帮我生成咨询文章', CONTEXT, explicitHook);
     if (result.type !== 'blocked' || result.reason !== 'caller override reason') {
       throw new Error(`expected caller-override block, got ${JSON.stringify(result)}`);
     }

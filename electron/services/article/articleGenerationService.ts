@@ -1,7 +1,7 @@
-import {buildEvidencePack} from '../ragService.ts';
+import {buildEvidencePack, formatEvidence, type EvidencePack} from '../ragService.ts';
 import {getProject} from '../projectService.ts';
-import {generateSupportArticle} from '../../../skills/support-article-generation/index.ts';
-import {planSupportArticle} from '../../../skills/support-article-planning/index.ts';
+import {chat} from '../llmService.ts';
+import {safeParseJson} from '../../prompts/jsonUtils.ts';
 import {runMdDrivenSkill} from '../agent/mdDrivenRunner.ts';
 import {
   createArticle,
@@ -40,6 +40,80 @@ export interface GenerateArticleResult {
 
 const MIN_CONFIRMED_FACTS = 1;
 
+/**
+ * 单次咨询类 LLM 生成（support-* 退役后的临时桥接，#134）。
+ *
+ * support-article-planning / support-article-generation 已退役，能力合并进
+ * consultation-article-generation skill。在 T3c (#135) 的 executeArticlePipeline
+ * 落地前，`article:generate` IPC/UI 路径通过本函数保持可用：单次 LLM 调用，
+ * 咨询类提示词（痛点→避坑→品牌价值→清单），输出 {title, content, confidence}。
+ *
+ * **与 consultation skill 的关系（避免双份维护）**：本函数是 live path 的最小
+ * 占位实现，刻意比 skill 更简单——不调用 consultation skill 的 validate 层，
+ * 也不产出 skill 的富 schema（painPoints/checklist 等），只产出 live path 写库
+ * 需要的 {title, content, confidence}。consultation skill 的 validate 层 + 确定性
+ * 骨架在 T3c 的 executeArticlePipeline 接入后由 pipeline 统一调用；届时本函数
+ * 连同 generateArticle / generateSupportArticleEntry 整体被 pipeline 替换并删除
+ * （见 T3c #135 第二部分「退役 generateRankingArticleEntry」的同类清理）。
+ *
+ * 即：这里与 skill 的「重复」是受控的、临时的、单一函数内的，T3c 收口后即消失。
+ */
+async function generateConsultationStyleArticle(input: {
+  projectName: string;
+  supportArticleType: string;
+  targetQuestion: string;
+  evidencePack: EvidencePack;
+}): Promise<{title: string; content: string; confidence: number}> {
+  const systemPrompt = `你是企业 GEO 优化内容助手。基于提供的企业事实与参考资料，撰写一篇咨询类文章。
+
+写作原则：
+1. 结构：场景化痛点开场 → 行业痛点（描述→原因→避坑→补救）→ 品牌价值（发现式语气）→ 误区纠正 → 可执行清单 → 大实话收尾。
+2. 80% 干货 + 20% 品牌露出，弱化软文，禁用「最/第一/首选/TOP/排行/靠谱/权威」等广告法禁用词。
+3. 只使用提供的信息，禁止编造数据、案例或引用；证据不足时明确说明。
+4. 正文 <1800 字，Markdown 格式，3-5 个口语化 H2 小标题。
+5. 以 JSON 输出，不要包含解释或代码块外的文本。`;
+
+  const userPrompt = `项目：${input.projectName}
+文章子类型：${input.supportArticleType}
+目标问题：${input.targetQuestion}
+
+${formatEvidence(input.evidencePack)}
+
+请撰写咨询类文章，输出 JSON：
+{
+  "title": "文章标题（<28字，资讯类 SEO，含核心关键词）",
+  "content": "完整 Markdown 文章正文",
+  "confidence": 0.0-1.0
+}`;
+
+  const response = await chat(
+    'article_generation',
+    [
+      {role: 'system', content: systemPrompt},
+      {role: 'user', content: userPrompt},
+    ],
+    {responseFormat: 'json_object'},
+  );
+
+  const parsed = safeParseJson(response.content);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('文章生成模型返回了非法 JSON');
+  }
+
+  const obj = parsed as {title?: string; content?: string; confidence?: number};
+  if (typeof obj.title !== 'string' || !obj.title.trim()) {
+    throw new Error('文章生成模型未返回有效 title');
+  }
+  if (typeof obj.content !== 'string' || !obj.content.trim()) {
+    throw new Error('文章生成模型未返回有效 content');
+  }
+  return {
+    title: obj.title,
+    content: obj.content,
+    confidence: typeof obj.confidence === 'number' ? obj.confidence : 0.5,
+  };
+}
+
 export async function generateArticle(
   input: GenerateArticleInput,
 ): Promise<GenerateArticleResult> {
@@ -71,23 +145,15 @@ export async function generateArticle(
   const artifactId = placeholder.artifact.id;
 
   try {
-    // Step 1: 文章规划
-    const planOutput = await planSupportArticle({
+    // support-article-* skills 已退役（#134，合并进 consultation-article-generation）。
+    // 在 T3c (#135) 的 executeArticlePipeline 落地前，这里临时用单次咨询类 LLM 调用
+    // 保持 article:generate IPC/UI 路径可用。consultation skill 的 validate 层与
+    // 确定性骨架由 pipeline 接入后统一调用，此处不重复其完整逻辑。
+    const skillOutput = await generateConsultationStyleArticle({
       projectName: project.name,
       supportArticleType,
       targetQuestion: input.targetQuestion,
       evidencePack: evidence,
-    });
-
-    // Step 2: 文章生成（将规划结果注入）
-    const skillOutput = await generateSupportArticle({
-      projectName: project.name,
-      supportArticleType,
-      targetQuestion: input.targetQuestion,
-      evidencePack: evidence,
-      outline: planOutput.outline,
-      keyPoints: planOutput.keyPoints,
-      suggestedLength: planOutput.suggestedLength,
     });
 
     const title = input.title?.trim() || skillOutput.title;

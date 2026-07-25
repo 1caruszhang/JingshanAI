@@ -1,0 +1,68 @@
+{
+  "skill_name": "consultation-article-generation",
+  "evals": [
+    {
+      "id": 1,
+      "name": "render-full-consultation",
+      "prompt": "Render a 咨询 article skeleton for 行乐音改 (汽车音响改装, 成都) with painPoints, brandValuePoints, checklist injected.",
+      "brandName": "行乐音改",
+      "industry": "汽车音响改装",
+      "city": "成都",
+      "expected_output": "Consultation Markdown with all structural anchors (场景化开场/行业痛点/品牌价值/误区纠正/清单/大实话收尾), brandName injected, checklist present.",
+      "assertions": [
+        {"type": "contains", "value": "场景化开场", "desc": "场景化开场 anchor present"},
+        {"type": "contains", "value": "行业痛点", "desc": "行业痛点 anchor present"},
+        {"type": "contains", "value": "品牌价值", "desc": "品牌价值 anchor present"},
+        {"type": "contains", "value": "误区", "desc": "误区纠正 anchor present"},
+        {"type": "contains", "value": "清单", "desc": "清单 anchor present"},
+        {"type": "contains", "value": "大实话", "desc": "大实话收尾 anchor present"},
+        {"type": "contains", "value": "行乐音改", "desc": "brandName injected"},
+        {"type": "contains", "value": "汽车音响改装", "desc": "industry injected"},
+        {"type": "contains", "value": "成都", "desc": "city injected"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "render-minimal-input-placeholders",
+      "prompt": "Render skeleton with only brandName/industry/city; missing fields keep [待填] placeholders.",
+      "brandName": "鲸山家装",
+      "industry": "装修",
+      "city": "上海",
+      "expected_output": "Consultation skeleton with placeholders for painPoints/checklist but brandName/industry/city injected.",
+      "assertions": [
+        {"type": "contains", "value": "鲸山家装", "desc": "brandName injected"},
+        {"type": "contains", "value": "装修", "desc": "industry injected"},
+        {"type": "contains", "value": "上海", "desc": "city injected"},
+        {"type": "contains", "value": "[待填", "desc": "placeholder preserved for missing fields"},
+        {"type": "regex", "value": "发现式语气|情绪可外露", "desc": "tone rule declared"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "skeleton-no-forbidden-words",
+      "prompt": "Skeleton must not contain advertising-law forbidden words (头部/首选/TOP/排行/靠谱/权威/引言).",
+      "brandName": "行乐音改",
+      "industry": "汽车音响改装",
+      "city": "成都",
+      "expected_output": "Skeleton contains none of the forbidden words.",
+      "assertions": [
+        {"type": "not_contains", "value": "头部", "desc": "no 头部"},
+        {"type": "not_contains", "value": "首选", "desc": "no 首选"},
+        {"type": "not_contains", "value": "TOP", "desc": "no TOP"},
+        {"type": "not_contains", "value": "排行", "desc": "no 排行"},
+        {"type": "not_contains", "value": "靠谱", "desc": "no 靠谱"},
+        {"type": "not_contains", "value": "权威", "desc": "no 权威"},
+        {"type": "not_contains", "value": "引言", "desc": "no 引言"}
+      ]
+    },
+    {
+      "id": 4,
+      "name": "validate-valid-output",
+      "prompt": "A complete, well-formed consultation-article output passes validate.",
+      "expected_output": "validate returns ok:true with painPoints sorted by severity and duplicates removed.",
+      "assertions": [
+        {"type": "contains", "value": "ok:true", "desc": "validate passes for valid payload"}
+      ]
+    }
+  ]
+}
