@@ -17,6 +17,17 @@ import QuestionPoolView from './components/article-generation/QuestionPoolView';
 import SourceDiscoveryView from './components/article-generation/SourceDiscoveryView';
 import type { View } from './types/domain';
 
+// review-fixup: typed boundary for kbIngest deep-link params. viewParams is
+// Record<string, unknown>; these guards validate the union members instead of
+// trusting unchecked `as` casts. Invalid values fall through to undefined,
+// which KbIngestPanel treats as the default (profile / candidate) tab.
+const VALID_TABS = ['profile', 'entries', 'facts'] as const;
+const VALID_FACT_STATUSES = ['candidate', 'confirmed', 'rejected', 'deprecated', 'all'] as const;
+
+function pick<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
+  return typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
 function KbIngestWrapper() {
   const { viewParams } = useView();
   const projectId = viewParams.projectId as number | undefined;
@@ -29,8 +40,8 @@ function KbIngestWrapper() {
   return (
     <KbIngestPanel
       projectId={projectId}
-      initialTab={viewParams.initialTab as 'profile' | 'entries' | 'facts' | undefined}
-      initialFactStatus={viewParams.initialFactStatus as 'candidate' | 'confirmed' | 'rejected' | 'deprecated' | 'all' | undefined}
+      initialTab={pick(viewParams.initialTab, VALID_TABS)}
+      initialFactStatus={pick(viewParams.initialFactStatus, VALID_FACT_STATUSES)}
     />
   );
 }

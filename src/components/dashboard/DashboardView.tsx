@@ -107,13 +107,15 @@ export default function DashboardView() {
 
   // #117: build per-project rows for the 项目数 sheet. useDashboardData only
   // exposes the Project[] list (no per-project fact/entry counts), so the
-  // secondary line shows the project's updated_at. Clicking selects the project
-  // and deep-links into kbIngest's default profile tab.
+  // secondary line shows the project's last-updated date. Clicking selects the
+  // project and deep-links into kbIngest's default profile tab.
+  // review-fixup: spec #117 wanted "项目名 + 数量 + chevron" but the hook has
+  // no per-project count (would need a new IPC pattern — out of fixup scope).
+  // Showing "更新于 {date}" instead — name + last-updated, no duplicate value.
   const projectItems: StatListItem[] = projects.map((p) => ({
     id: p.id,
     primary: p.name,
-    secondary: p.updated_at,
-    trailing: <Badge variant="secondary">{p.updated_at}</Badge>,
+    secondary: (t.statSheetUpdatedAt ?? '更新于 {date}').replace('{date}', formatStatDate(p.updated_at)),
     onClick: () => {
       setCurrentProject(p);
       navigateTo('kbIngest', { projectId: p.id });
@@ -137,7 +139,7 @@ export default function DashboardView() {
     const label = publishStatusLabel(p.status, t);
     return {
       id: p.id,
-      primary: p.publish_title ?? p.channel_name ?? '未命名',
+      primary: p.publish_title ?? p.channel_name ?? (t.statSheetUntitled ?? '未命名'),
       secondary: `${formatStatDate(p.published_at ?? p.created_at)} · ${p.platform ?? ''}`,
       trailing: <Badge variant="secondary">{label}</Badge>,
     };
@@ -147,8 +149,8 @@ export default function DashboardView() {
     const hit = !!(c.mentioned || c.cited);
     return {
       id: c.id,
-      primary: c.query ?? '未命名查询',
-      secondary: `${c.target_engine ?? '豆包'} · ${hit ? (t.statSheetVisibilityHit ?? '命中') : (t.statSheetVisibilityMiss ?? '未命中')}`,
+      primary: c.query ?? (t.statSheetUntitledQuery ?? '未命名查询'),
+      secondary: `${c.target_engine ?? (t.statSheetDefaultEngine ?? '豆包')} · ${hit ? (t.statSheetVisibilityHit ?? '命中') : (t.statSheetVisibilityMiss ?? '未命中')}`,
       trailing: <Badge variant="secondary">{c.rank ?? '-'}</Badge>,
     };
   });

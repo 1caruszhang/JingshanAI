@@ -185,7 +185,8 @@ export function useDashboardData() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [publishes, setPublishes] = useState<PublishRecord[]>([]);
-  const [drafts, setDrafts] = useState<AgentArtifact[]>([]);
+  // review-fixup: `drafts` is consumed locally by buildActions but no caller
+  // destructured the hook's `drafts` field, so it isn't lifted to state.
   const [visibilityChecksRaw, setVisibilityChecksRaw] = useState<VisibilityCheck[]>([]);
 
   useEffect(() => {
@@ -259,7 +260,6 @@ export function useDashboardData() {
         setProjects(projects);
         setTasks(tasks);
         setPublishes(publishes);
-        setDrafts(drafts);
         setVisibilityChecksRaw(checks);
       } finally {
         setTimeout(() => {
@@ -285,7 +285,6 @@ export function useDashboardData() {
     projects,
     tasks,
     publishes,
-    drafts,
     visibilityChecksRaw,
     loading,
   };

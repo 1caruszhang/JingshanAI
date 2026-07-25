@@ -86,7 +86,7 @@ export default function StatListSheet({
   side = 'right',
   width = 'md',
 }: StatListSheetProps) {
-  const { cls } = useTheme();
+  const { cls, t } = useTheme();
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -114,7 +114,7 @@ export default function StatListSheet({
             <div className="py-12 flex justify-center">
               <EmptyState
                 icon={<ListIcon className="w-8 h-8" />}
-                title={empty?.message ?? '暂无内容'}
+                title={empty?.message ?? (t.statSheetEmptyDefault ?? '暂无内容')}
                 action={empty?.cta}
               />
             </div>
