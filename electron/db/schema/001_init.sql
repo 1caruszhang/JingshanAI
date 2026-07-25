@@ -351,6 +351,9 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   failure_count INTEGER DEFAULT 0,
   loop_count INTEGER DEFAULT 0,
   max_loop_count INTEGER DEFAULT 12,
+  -- #142/T2-a: origin/parent_task_id 由 029 迁移引入，fresh-DB 路径同步加列
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('agent', 'ipc', 'resumed')),
+  parent_task_id INTEGER REFERENCES agent_tasks(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   completed_at TEXT

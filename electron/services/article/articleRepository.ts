@@ -17,6 +17,8 @@ export interface CreateArticleInput {
   content: string;
   /** Initial status, defaults to 'draft' */
   status?: string;
+  /** #142/T2-a: 关联的 agent_tasks.id，使 IPC 自建文章在任务面板可见 */
+  taskId?: number;
 }
 
 export interface CreateReviewInput {
@@ -30,21 +32,24 @@ export interface CreateReviewInput {
   riskWarnings?: string[];
 }
 
-export function createArticle(input: CreateArticleInput): {
+export function createArticle(
+  input: CreateArticleInput,
+  dbOverride?: ReturnType<typeof getDb>,
+): {
   artifact: AgentArtifact;
   meta: ArticleArtifactMeta;
 } {
-  const db = getDb();
+  const db = dbOverride ?? getDb();
 
   const now = new Date().toISOString();
   const initialStatus = input.status ?? 'draft';
   const artifactResult = db
     .prepare(
       `INSERT INTO agent_artifacts
-       (project_id, artifact_type, title, content, status, created_at, updated_at)
-       VALUES (?, 'article', ?, ?, ?, ?, ?)`,
+       (project_id, task_id, artifact_type, title, content, status, created_at, updated_at)
+       VALUES (?, ?, 'article', ?, ?, ?, ?, ?)`,
     )
-    .run(input.projectId, input.title, input.content, initialStatus, now, now);
+    .run(input.projectId, input.taskId ?? null, input.title, input.content, initialStatus, now, now);
 
   const artifactId = Number(artifactResult.lastInsertRowid);
 

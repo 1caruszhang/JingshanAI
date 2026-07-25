@@ -2,12 +2,18 @@
  * articlePipelineService.test.ts
  *
  * #135/T3c: pipeline 骨架的纯函数层测试（步骤 5/6/7 + 类型解析）。
+ * #142/T2-a: task 生命周期 helpers 测试（ensurePipelineTask / progress / complete / fail）。
  *
- * 测试策略（#50）：checkCompliance / checkGeoSignals / countWords / resolveArticleType
- * 是纯函数，无 DB/LLM 依赖，直接断言行为。pipeline 主入口 executeArticlePipeline
- * 的端到端测试需要 mock getDb/buildEvidencePack/callSkillLlm，留给集成测试或手动验证。
+ * 测试策略（#50）：
+ *   - checkCompliance / checkGeoSignals / countWords / resolveArticleType：纯函数，直接断言。
+ *   - task helpers + createArticle 的 task_id 关联：注入 recording mock db
+ *     （参考 articleWorkflowService.test.ts 的 makeDb 模式），断言发出的 SQL 语句 +
+ *     参数，无需真 SQLite / LLM。
  *
- * generateRankingSequence 的测试见 rankingSequence.test.ts（mock callSkillLlm）。
+ * executeArticlePipeline 主入口的端到端串联（getProject / buildEvidencePack /
+ * callSkillLlm 等外部依赖）靠 reading-the-code 保证——8 步线性调用，每个 task
+ * helper 调用都被 `if (taskId)` 守卫。generateRankingSequence 的测试见
+ * rankingSequence.test.ts。
  */
 
 import {describe, it} from 'node:test';
@@ -17,8 +23,17 @@ import {
   checkGeoSignals,
   countWords,
   resolveArticleType,
+  ensurePipelineTask,
+  updateTaskProgress,
+  completePipelineTask,
+  failPipelineTask,
+  type ExecuteArticlePipelineInput,
 } from '../articlePipelineService.ts';
+import {createArticle} from '../articleRepository.ts';
 import type {BrandConfig} from '@/types/domain';
+import type {getDb} from '../../../db/connection.ts';
+
+type Db = ReturnType<typeof getDb>;
 
 function emptyBrandConfig(overrides: Partial<BrandConfig> = {}): BrandConfig {
   return {
@@ -138,3 +153,285 @@ describe('countWords — 软警告不截断', () => {
     assert.equal(result.count, 6);
   });
 });
+
+// ── #142/T2-a：task 生命周期 helpers（recording mock db）──────────────────────
+
+/** 录制的单条 SQL 语句（语句 + 绑定参数）。 */
+interface RecordedStmt {
+  sql: string;
+  args: unknown[];
+}
+
+/**
+ * recording mock db：模拟 better-sqlite3 的 prepare/get/all/run + transaction，
+ * 记录所有发出的 SQL + 绑定参数。INSERT INTO agent_tasks 返回自增 lastInsertRowid；
+ * 其余 run 返回 {changes:1}。mirror articleWorkflowService.test.ts 的 makeDb 模式。
+ */
+function makeRecordingDb(opts: {nextTaskId?: number} = {}) {
+  const stmts: RecordedStmt[] = [];
+  let taskSeq = opts.nextTaskId ?? 100;
+  let artifactSeq = 1;
+  let metaSeq = 1;
+  return {
+    stmts,
+    db: {
+      prepare(sql: string) {
+        return {
+          get: (..._args: unknown[]) => undefined,
+          all: (..._args: unknown[]) => [],
+          run: (...args: unknown[]) => {
+            stmts.push({sql, args});
+            if (/INSERT INTO agent_tasks/.test(sql)) {
+              return {lastInsertRowid: taskSeq++, changes: 1};
+            }
+            if (/INSERT INTO agent_artifacts/.test(sql)) {
+              return {lastInsertRowid: artifactSeq++, changes: 1};
+            }
+            if (/INSERT INTO article_artifacts_meta/.test(sql)) {
+              return {lastInsertRowid: metaSeq++, changes: 1};
+            }
+            return {changes: 1};
+          },
+        };
+      },
+      transaction<T>(fn: () => T): () => T {
+        return () => fn();
+      },
+      exec: (_sql: string) => undefined,
+    } as Db,
+  };
+}
+
+/** 统计录制到的对 agent_tasks 的 INSERT/UPDATE 次数。 */
+function countTaskStmts(stmts: RecordedStmt[], kind: 'INSERT' | 'UPDATE' | 'any' = 'any'): number {
+  return stmts.filter((s) => {
+    if (!/INTO agent_tasks|agent_tasks SET/.test(s.sql)) return false;
+    if (kind === 'any') return true;
+    return s.sql.startsWith(kind);
+  }).length;
+}
+
+function baseInput(overrides: Partial<ExecuteArticlePipelineInput> = {}): ExecuteArticlePipelineInput {
+  return {
+    projectId: 7,
+    articleType: 'ranking',
+    targetQuestion: '锦江开锁哪家强？',
+    ...overrides,
+  };
+}
+
+// ── ensurePipelineTask ────────────────────────────────────────────────────────
+
+describe('ensurePipelineTask — taskId 复用 vs 自建（#142/T2-a）', () => {
+  it('taskId 传了 → 复用：UPDATE current_objective/last_action，不新建行', () => {
+    const {stmts, db} = makeRecordingDb();
+    const input = baseInput({taskId: 42});
+
+    const taskId = ensurePipelineTask(db, input);
+
+    assert.equal(taskId, 42, '复用传入的 taskId');
+    assert.equal(countTaskStmts(stmts, 'INSERT'), 0, '不应 INSERT 新行');
+    assert.equal(countTaskStmts(stmts, 'UPDATE'), 1, '应 UPDATE 一次');
+    const upd = stmts.find((s) => s.sql.startsWith('UPDATE'));
+    assert.ok(upd, '存在 UPDATE agent_tasks 语句');
+    assert.ok(/current_objective/.test(upd!.sql) && /last_action/.test(upd!.sql), 'UPDATE 含 current_objective + last_action');
+    assert.equal(upd!.args[1], 'pipeline_executeArticlePipeline', 'last_action = pipeline_executeArticlePipeline');
+    assert.equal(upd!.args[2], 42, 'WHERE id = 传入的 taskId');
+  });
+
+  it('taskId 没传 → 自建：INSERT 一行 origin=ipc status=running，返回新 id', () => {
+    const {stmts, db} = makeRecordingDb({nextTaskId: 500});
+
+    const taskId = ensurePipelineTask(db, baseInput());
+
+    assert.equal(taskId, 500, '返回自建行的 lastInsertRowid');
+    assert.equal(countTaskStmts(stmts, 'INSERT'), 1, '应 INSERT 一行');
+    assert.equal(countTaskStmts(stmts, 'UPDATE'), 0, '不应 UPDATE');
+    const ins = stmts.find((s) => s.sql.startsWith('INSERT'));
+    assert.ok(ins, '存在 INSERT agent_tasks 语句');
+    // INSERT SQL 必须显式列 origin + status='running'
+    assert.match(ins!.sql, /'ipc'/, 'INSERT 的 origin 列写死为 ipc');
+    assert.match(ins!.sql, /'running'/, 'INSERT 的 status 列写死为 running');
+    // 第一个绑定参数是 project_id
+    assert.equal(ins!.args[0], 7, '第一个绑定参数是 projectId');
+  });
+
+  it('DB 抛错 → 防御性吞错，返回 undefined（不阻断 pipeline）', () => {
+    const throwingDb = {
+      prepare: () => {
+        throw new Error('disk full');
+      },
+      transaction: <T>(fn: () => T) => () => fn(),
+      exec: () => undefined,
+    } as unknown as Db;
+
+    const taskId = ensurePipelineTask(throwingDb, baseInput());
+
+    assert.equal(taskId, undefined, '吞错后返回 undefined，pipeline 继续');
+  });
+});
+
+// ── updateTaskProgress ────────────────────────────────────────────────────────
+
+describe('updateTaskProgress — 关键节点 last_action 更新（#142/T2-a）', () => {
+  it('taskId 有值 → UPDATE last_action', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    updateTaskProgress(db, 9, 'pipeline_generate_article');
+
+    const upd = stmts.find((s) => /agent_tasks SET last_action/.test(s.sql));
+    assert.ok(upd, '应发出 UPDATE agent_tasks SET last_action');
+    assert.equal(upd!.args[0], 'pipeline_generate_article', 'last_action 参数');
+    assert.equal(upd!.args[1], 9, 'WHERE id = taskId');
+  });
+
+  it('taskId undefined → 静默跳过（不触 DB）', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    updateTaskProgress(db, undefined, 'pipeline_generate_article');
+
+    assert.equal(stmts.length, 0, 'taskId 缺省不发出任何 SQL');
+  });
+
+  it('DB 抛错 → 吞错不抛（pipeline 主流程不被进度标签失败阻断）', () => {
+    const throwingDb = {
+      prepare: () => {
+        throw new Error('locked');
+      },
+      transaction: <T>(fn: () => T) => () => fn(),
+      exec: () => undefined,
+    } as unknown as Db;
+
+    assert.doesNotThrow(() => updateTaskProgress(throwingDb, 9, 'x'));
+  });
+});
+
+// ── completePipelineTask（步骤 8 成功）────────────────────────────────────────
+
+describe('completePipelineTask — 步骤 8 成功转换（#142/T2-a）', () => {
+  it('taskId 有值 → UPDATE status=completed + completed_at', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    completePipelineTask(db, 33);
+
+    const upd = stmts.find((s) => /agent_tasks SET status = 'completed'/.test(s.sql));
+    assert.ok(upd, '应 UPDATE status = completed');
+    assert.match(upd!.sql, /completed_at = datetime/, 'UPDATE 含 completed_at = datetime(now)');
+    assert.match(upd!.sql, /current_objective = '文章生成完成'/, 'current_objective = 文章生成完成');
+    assert.match(upd!.sql, /last_action = 'pipeline_completed'/, 'last_action = pipeline_completed');
+    assert.equal(upd!.args[0], 33, 'WHERE id = taskId');
+  });
+
+  it('taskId undefined → 静默跳过', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    completePipelineTask(db, undefined);
+
+    assert.equal(stmts.length, 0);
+  });
+});
+
+// ── failPipelineTask（catch 失败转换）─────────────────────────────────────────
+
+describe('failPipelineTask — catch 块失败转换（#142/T2-a）', () => {
+  it('taskId 有值 → UPDATE status=failed，current_objective 写错误信息', () => {
+    const {stmts, db} = makeRecordingDb();
+    const err = new Error('LLM 超时');
+
+    failPipelineTask(db, 33, err);
+
+    const upd = stmts.find((s) => /agent_tasks SET status = 'failed'/.test(s.sql));
+    assert.ok(upd, '应 UPDATE status = failed');
+    assert.equal(upd!.args[0], 'LLM 超时', 'current_objective 写错误信息');
+    assert.equal(upd!.args[1], 33, 'WHERE id = taskId');
+  });
+
+  it('非 Error 对象 → current_objective 回退为「pipeline 失败」', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    failPipelineTask(db, 33, 'string error');
+
+    const upd = stmts.find((s) => /status = 'failed'/.test(s.sql));
+    assert.equal(upd!.args[0], 'pipeline 失败');
+  });
+
+  it('超长错误信息截断到 120 字符（避免 current_objective 爆字段）', () => {
+    const {stmts, db} = makeRecordingDb();
+    const longMsg = 'x'.repeat(500);
+
+    failPipelineTask(db, 33, new Error(longMsg));
+
+    const upd = stmts.find((s) => /status = 'failed'/.test(s.sql));
+    assert.equal((upd!.args[0] as string).length, 120, 'current_objective 截断到 120 字符');
+  });
+
+  it('taskId undefined → 静默跳过（pipeline 无 task 时不影响失败分支）', () => {
+    const {stmts, db} = makeRecordingDb();
+
+    failPipelineTask(db, undefined, new Error('x'));
+
+    assert.equal(stmts.length, 0);
+  });
+
+  it('DB 抛错 → 吞错不抛（绝不掩盖原始 pipeline throw）', () => {
+    const throwingDb = {
+      prepare: () => {
+        throw new Error('disk full');
+      },
+      transaction: <T>(fn: () => T) => () => fn(),
+      exec: () => undefined,
+    } as unknown as Db;
+
+    assert.doesNotThrow(() => failPipelineTask(throwingDb, 33, new Error('original')));
+  });
+});
+
+// ── createArticle 的 task_id 关联（agent_artifacts.task_id 非 NULL）────────────
+
+describe('createArticle — task_id 关联 agent_artifacts（#142/T2-a）', () => {
+  it('传 taskId → INSERT agent_artifacts 的 task_id 列绑定为该 id', () => {
+    const {stmts, db} = makeRecordingDb({nextTaskId: 1});
+
+    createArticle(
+      {
+        projectId: 7,
+        strategy: 'ranking_article',
+        targetQuestion: '锦江开锁',
+        title: '生成中...',
+        content: '',
+        status: 'generating',
+        taskId: 42,
+      },
+      db,
+    );
+
+    const ins = stmts.find((s) => /INSERT INTO agent_artifacts/.test(s.sql));
+    assert.ok(ins, 'INSERT agent_artifacts 被发出');
+    assert.match(ins!.sql, /task_id/, 'INSERT 列表含 task_id');
+    // 绑定参数顺序：(project_id, task_id, title, content, status, created_at, updated_at)
+    assert.equal(ins!.args[0], 7, 'projectId');
+    assert.equal(ins!.args[1], 42, 'task_id 绑定为传入的 taskId');
+    assert.equal(ins!.args[2], '生成中...', 'title');
+  });
+
+  it('不传 taskId → task_id 绑定为 NULL（顶层 IPC 自建任务由 pipeline step 0 串）', () => {
+    const {stmts, db} = makeRecordingDb({nextTaskId: 1});
+
+    createArticle(
+      {
+        projectId: 7,
+        strategy: 'ranking_article',
+        targetQuestion: '锦江开锁',
+        title: '生成中...',
+        content: '',
+        status: 'generating',
+      },
+      db,
+    );
+
+    const ins = stmts.find((s) => /INSERT INTO agent_artifacts/.test(s.sql));
+    assert.ok(ins);
+    assert.equal(ins!.args[1], null, 'task_id 绑定为 null');
+  });
+});
+
