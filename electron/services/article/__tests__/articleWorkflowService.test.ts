@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import {
   transitionArticle,
   safeTransition,
+  updateDraftContent,
   InvalidTransitionError,
 } from '../articleWorkflowService.ts';
 
@@ -283,6 +284,50 @@ describe('transitionArticle — draft:review (manual_review / human)', () => {
       db,
     );
     assert.equal(result.reviewStatus, 'pending');
+  });
+});
+
+// ── #143/T2-b: updateDraftContent 只更 content，绝不碰 status 列 ─────────────────
+//
+// draft:update 之前的 bug 是 `status = COALESCE(?, status)`——绕过状态机的裸
+// UPDATE。重构后抽出 updateDraftContent 统一入口，单测锁死契约：发出的 UPDATE
+// 只含 content + updated_at，不含 status / review_status。
+
+describe('updateDraftContent — draft:update 只更 content 不碰 status（#143/T2-b）', () => {
+  it('发出的 UPDATE 只含 content，不含 status / review_status', () => {
+    // 用 recording mock db 捕获 UPDATE 的原始 SQL
+    let recordedSql = '';
+    const recDb = {
+      prepare(sql: string) {
+        return {
+          get: () => undefined,
+          all: () => [],
+          run: (..._args: unknown[]) => {
+            recordedSql = sql;
+            return {changes: 1};
+          },
+        };
+      },
+      transaction: <T>(fn: () => T) => () => fn(),
+    } as unknown as ReturnType<typeof import('../../../db/connection').getDb>;
+
+    updateDraftContent(42, '# 新标题\n\n正文...', recDb);
+
+    assert.match(recordedSql, /UPDATE agent_artifacts SET content = /, '应 UPDATE content 列');
+    assert.doesNotMatch(recordedSql, /\bstatus\s*=/, '绝不含 status = 子句');
+    assert.doesNotMatch(recordedSql, /review_status\s*=/, '绝不含 review_status = 子句');
+    assert.match(recordedSql, /updated_at = datetime/, '应刷新 updated_at');
+  });
+
+  it('调用后 status / review_status 状态不变（用 makeDb 旁证）', () => {
+    // makeDb 会把任何 `status = ?` 子句解析并改写 state.status；
+    // 若 updateDraftContent 误含 status，这里 state.status 会变成传入的 content 字符串。
+    const db = makeDb({status: 'draft', review_status: 'claim_reviewed', project_id: 7});
+
+    updateDraftContent(42, '新正文', db);
+
+    assert.equal(db.state.status, 'draft', 'status 未被改动');
+    assert.equal(db.state.review_status, 'claim_reviewed', 'review_status 未被改动');
   });
 });
 

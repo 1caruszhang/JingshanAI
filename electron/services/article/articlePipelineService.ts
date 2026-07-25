@@ -417,14 +417,17 @@ export function failPipelineTask(
  *
  * #142/T2-a：步骤 0 ensure task——接受可选 taskId（复用 CEO 派发任务），
  * 不传则自建一行 origin='ipc'。成功转 completed，失败转 failed，关键节点更新
- * last_action。`dbOverride` 是测试 seam（参考 transitionArticle 的 db 参数），
- * 生产路径用默认 getDb()。
+ * last_action。
+ *
+ * 端到端测试策略：task 生命周期拆成 4 个导出 helper（ensurePipelineTask /
+ * updateTaskProgress / completePipelineTask / failPipelineTask），每个接受 db
+ * 注入参数（参考 transitionArticle 的 seam），单测覆盖；主入口的 8 步线性串联
+ * 靠 reading-the-code + 类型系统保证（每个 helper 调用都被 `if (taskId)` 守卫）。
  */
 export async function executeArticlePipeline(
   input: ExecuteArticlePipelineInput,
-  dbOverride?: ReturnType<typeof getDb>,
 ): Promise<GenerateArticleResult> {
-  const db = dbOverride ?? getDb();
+  const db = getDb();
 
   // 步骤 0：ensure task（#142/T2-a）
   const taskId = ensurePipelineTask(db, input);

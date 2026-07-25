@@ -107,7 +107,7 @@ import {
   getReviewsByArtifactId,
   updateArticleContent,
 } from '../services/article/articleRepository.ts';
-import {transitionArticle} from '../services/article/articleWorkflowService.ts';
+import {transitionArticle, updateDraftContent} from '../services/article/articleWorkflowService.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
 import {getBrandConfig, updateBrandConfig} from '../services/brandConfigService.ts';
@@ -627,10 +627,8 @@ export function registerIpcHandlers() {
   createHandler('draft:update', (id, content) => {
     const validated = DraftUpdateSchema.parse({id, content});
     // 只更 content：状态写点统一走 transitionArticle（draft:review / claim / geo），
-    // 不再在此处 COALESCE status——避免绕过状态机的裸 UPDATE。
-    db.prepare(
-      "UPDATE agent_artifacts SET content = ?, updated_at = datetime('now') WHERE id = ?",
-    ).run(validated.content, validated.id);
+    // 不再在此处 COALESCE status——避免绕过状态机的裸 UPDATE（#143/T2-b）。
+    updateDraftContent(validated.id, validated.content);
   });
 
   createHandler('draft:review', (id, approved, note) => {

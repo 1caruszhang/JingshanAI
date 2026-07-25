@@ -297,3 +297,21 @@ export function safeTransition(
     );
   }
 }
+
+/**
+ * 更新草稿正文（draft:update 的唯一副作用）。
+ *
+ * #143/T2-b：状态写点统一走 transitionArticle（draft:review / claim / geo），
+ * 这里只更 content，**绝不碰 status / review_status 列**——避免绕过状态机的
+ * 裸 UPDATE（之前的 bug 是 `status = COALESCE(?, status)`）。导出以便单测
+ * 锁死该契约。
+ */
+export function updateDraftContent(
+  artifactId: number,
+  content: string,
+  db: ReturnType<typeof getDb> = getDb(),
+): void {
+  db.prepare(
+    "UPDATE agent_artifacts SET content = ?, updated_at = datetime('now') WHERE id = ?",
+  ).run(content, artifactId);
+}
