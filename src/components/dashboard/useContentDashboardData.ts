@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
 import { projectService } from '../../services/projectService';
-import { knowledgeBaseService } from '../../services/knowledgeBaseService';
-import { factService } from '../../services/factService';
 import { draftService } from '../../services/draftService';
 import { publishService } from '../../services/publishService';
 import type {
@@ -9,16 +7,13 @@ import type {
   EnterpriseFact,
   AgentArtifact,
   PublishRecord,
-  Project,
 } from '../../types/domain';
 import type { KbAsset, KbHealth, StatCardItem } from './useDashboardData';
 import { buildKbHealth, buildKbAssets } from './useDashboardData';
-
-interface ProjectKbStat {
-  project: Project;
-  entries: KnowledgeEntry[];
-  facts: EnterpriseFact[];
-}
+// #128: shared per-project KB aggregation (entries + facts per project).
+// Extracted to break what would otherwise be a circular import between this
+// hook and useDashboardData.
+import { loadProjectKbStats, type ProjectKbStat } from './projectKbStats';
 
 export interface ContentDashboardData {
   stats: StatCardItem[];
@@ -31,19 +26,6 @@ export interface ContentDashboardData {
   drafts: AgentArtifact[];
   publishes: PublishRecord[];
   loading: boolean;
-}
-
-async function loadProjectKbStats(projects: Project[]): Promise<ProjectKbStat[]> {
-  const results = await Promise.all(
-    projects.map(async (project) => {
-      const [entries, facts] = await Promise.all([
-        knowledgeBaseService.getEntriesByProject(project.id).catch(() => [] as KnowledgeEntry[]),
-        factService.getByProject(project.id).catch(() => [] as EnterpriseFact[]),
-      ]);
-      return { project, entries, facts };
-    }),
-  );
-  return results;
 }
 
 export function useContentDashboardData(): ContentDashboardData {

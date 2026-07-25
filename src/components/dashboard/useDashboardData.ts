@@ -22,6 +22,11 @@ import type { VisibilityCheckItem } from './VisibilityPanel';
 import type { HypothesisItem } from './HypothesisPanel';
 import type { ActionItem, ActivityItem } from '../../types/domain';
 import { detectFileType, extractFileName, type FileType } from '../../lib/fileType';
+// #128: shared per-project KB aggregation — used to give the 项目数 sheet a
+// per-project entries/facts count (the spec #117 gap). Same helper as
+// useContentDashboardData; imported from a leaf module to avoid a circular
+// import between the two hooks.
+import { loadProjectKbStats, type ProjectKbStat } from './projectKbStats';
 
 export interface KbAsset {
   name: string;
@@ -183,6 +188,9 @@ export function useDashboardData() {
   const [hypothesisRules, setHypothesisRules] = useState<HypothesisItem[]>([]);
   // #115: expose raw loaded arrays for downstream stat-sheet tickets (#117/#118).
   const [projects, setProjects] = useState<Project[]>([]);
+  // #128: per-project KB stats (entries + facts per project) for the 项目数
+  // sheet — mirrors useContentDashboardData's projectStats shape.
+  const [projectStats, setProjectStats] = useState<ProjectKbStat[]>([]);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [publishes, setPublishes] = useState<PublishRecord[]>([]);
   // review-fixup: `drafts` is consumed locally by buildActions but no caller
@@ -197,6 +205,16 @@ export function useDashboardData() {
       try {
         const projects = await projectService.getAll();
         const projectCount = projects.length;
+
+        // #128: kick off the per-project KB aggregate (entries + facts per
+        // project) in parallel with the currentProject-scoped loads below.
+        // Independent of currentProject — the 项目数 card is global. Same
+        // shape as useContentDashboardData.projectStats. Each per-project IPC
+        // is .catch-ed inside loadProjectKbStats, so a single failing project
+        // can't break the aggregate.
+        const projectKbStatsPromise = loadProjectKbStats(projects).catch(
+          () => [] as ProjectKbStat[],
+        );
 
         let facts: EnterpriseFact[] = [];
         let tasks: AgentTask[] = [];
@@ -233,6 +251,9 @@ export function useDashboardData() {
           }
         }
 
+        // #128: collect the parallel per-project KB aggregate.
+        const projectKbStats = await projectKbStatsPromise;
+
         try {
           hypotheses = await reflectionService.getAll();
         } catch {
@@ -258,6 +279,8 @@ export function useDashboardData() {
         setHypothesisRules(buildHypotheses(hypotheses));
         // #115: expose raw loaded arrays (no new IPC — reusing already-loaded data).
         setProjects(projects);
+        // #128: per-project KB stats for the 项目数 sheet.
+        setProjectStats(projectKbStats);
         setTasks(tasks);
         setPublishes(publishes);
         setVisibilityChecksRaw(checks);
@@ -283,6 +306,8 @@ export function useDashboardData() {
     hypothesisRules,
     /** #115: raw arrays for downstream stat-sheet tickets (#117/#118). */
     projects,
+    /** #128: per-project KB stats (entries + facts per project) for the 项目数 sheet. */
+    projectStats,
     tasks,
     publishes,
     visibilityChecksRaw,

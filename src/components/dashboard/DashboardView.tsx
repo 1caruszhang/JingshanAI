@@ -77,6 +77,9 @@ export default function DashboardView() {
     visibilityChecks,
     hypothesisRules,
     projects,
+    // #128: per-project KB stats (entries + facts per project) — fills the
+    // spec #117 gap where 项目数 rows only showed "更新于 {date}".
+    projectStats,
     tasks,
     publishes,
     visibilityChecksRaw,
@@ -105,22 +108,33 @@ export default function DashboardView() {
     ? (lang === 'zh' ? `你好，${userName}` : `Hello, ${userName}`)
     : t.greeting;
 
-  // #117: build per-project rows for the 项目数 sheet. useDashboardData only
-  // exposes the Project[] list (no per-project fact/entry counts), so the
-  // secondary line shows the project's last-updated date. Clicking selects the
-  // project and deep-links into kbIngest's default profile tab.
-  // review-fixup: spec #117 wanted "项目名 + 数量 + chevron" but the hook has
-  // no per-project count (would need a new IPC pattern — out of fixup scope).
-  // Showing "更新于 {date}" instead — name + last-updated, no duplicate value.
-  const projectItems: StatListItem[] = projects.map((p) => ({
-    id: p.id,
-    primary: p.name,
-    secondary: (t.statSheetUpdatedAt ?? '更新于 {date}').replace('{date}', formatStatDate(p.updated_at)),
-    onClick: () => {
-      setCurrentProject(p);
-      navigateTo('kbIngest', { projectId: p.id });
-    },
-  }));
+  // #128: build per-project rows for the 项目数 sheet, now with per-project
+  // KB counts (entries + confirmed facts). Satisfies spec #117's "项目名 +
+  // 该项目的数量 + chevron". Phrasing reuses the same i18n keys as the
+  // content-dashboard sheets (statSheetFactsConfirmedSuffix /
+  // statSheetEntriesCountSuffix) for cross-sheet consistency. The trailing
+  // badge shows confirmed-facts count — same signal the 企业事实 sheet leads
+  // with. Clicking still selects the project and deep-links into kbIngest.
+  // Falls back to "更新于 {date}" only if per-project stats haven't loaded.
+  const projectStatsById = new Map(projectStats.map((s) => [s.project.id, s]));
+  const projectItems: StatListItem[] = projects.map((p) => {
+    const stat = projectStatsById.get(p.id);
+    const confirmedFacts = stat ? stat.facts.filter((f) => f.status === 'confirmed').length : 0;
+    const entriesCount = stat?.entries.length ?? 0;
+    const secondary = stat
+      ? `${confirmedFacts} ${t.statSheetFactsConfirmedSuffix ?? '条已确认'} · ${entriesCount} ${t.statSheetEntriesCountSuffix ?? '条'}`
+      : (t.statSheetUpdatedAt ?? '更新于 {date}').replace('{date}', formatStatDate(p.updated_at));
+    return {
+      id: p.id,
+      primary: p.name,
+      secondary,
+      trailing: stat ? <Badge variant="secondary">{confirmedFacts}</Badge> : undefined,
+      onClick: () => {
+        setCurrentProject(p);
+        navigateTo('kbIngest', { projectId: p.id });
+      },
+    };
+  });
 
   // #118: 3 read-only sheets for current-project cards. Items deliberately
   // omit onClick so StatListSheet renders them as plain <div> rows (no
