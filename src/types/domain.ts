@@ -462,14 +462,8 @@ export interface VisibilityCheck {
   answer_text?: string | null;
   search_summary?: string | null;
   matched_snippets_json?: string | null;
-  confidence?: number | null;
   raw_response_json?: string | null;
-  // v1.4.2 之前字段，保留兼容
   rank: number | null;
-  response_text: string | null;
-  matched: boolean;
-  matched_url: string | null;
-  matched_quote: string | null;
   checked_at: string;
 }
 

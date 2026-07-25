@@ -8,8 +8,8 @@ export const visibilityService = {
               check_provider, check_api_mode, check_tool_type, check_feature,
               check_method, provider_response_id, query, published_url,
               mentioned, cited, citation_urls_json, answer_text, search_summary,
-              matched_snippets_json, confidence, raw_response_json,
-              rank, response_text, matched, matched_url, matched_quote, checked_at
+              matched_snippets_json, raw_response_json,
+              rank, checked_at
        FROM visibility_checks
        WHERE project_id = ?
        ORDER BY checked_at DESC`,
@@ -25,8 +25,8 @@ export const visibilityService = {
               check_provider, check_api_mode, check_tool_type, check_feature,
               check_method, provider_response_id, query, published_url,
               mentioned, cited, citation_urls_json, answer_text, search_summary,
-              matched_snippets_json, confidence, raw_response_json,
-              rank, response_text, matched, matched_url, matched_quote, checked_at
+              matched_snippets_json, raw_response_json,
+              rank, checked_at
        FROM visibility_checks
        WHERE publish_record_id = ?
        ORDER BY checked_at DESC`,
@@ -43,9 +43,9 @@ export const visibilityService = {
          check_provider, check_api_mode, check_tool_type, check_feature,
          check_method, provider_response_id, query, published_url,
          mentioned, cited, citation_urls_json, answer_text, search_summary,
-         matched_snippets_json, confidence, raw_response_json,
-         rank, response_text, matched, matched_url, matched_quote, checked_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+         matched_snippets_json, raw_response_json,
+         rank, checked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
       [
         data.project_id ?? null,
         data.artifact_id ?? null,
@@ -65,13 +65,8 @@ export const visibilityService = {
         data.answer_text ?? null,
         data.search_summary ?? null,
         data.matched_snippets_json ?? null,
-        data.confidence ?? null,
         data.raw_response_json ?? null,
         data.rank ?? null,
-        data.response_text ?? null,
-        data.matched ?? false,
-        data.matched_url ?? null,
-        data.matched_quote ?? null,
       ],
     );
     return Number(result.lastInsertRowid);
