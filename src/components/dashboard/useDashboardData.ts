@@ -16,6 +16,7 @@ import type {
   VisibilityCheck,
   ReflectionHypothesis,
   AgentArtifact,
+  Project,
 } from '../../types/domain';
 import type { VisibilityCheckItem } from './VisibilityPanel';
 import type { HypothesisItem } from './HypothesisPanel';
@@ -43,6 +44,8 @@ export interface StatCardItem {
   value: string;
   change?: string;
   trend?: 'up' | 'down';
+  /** #115: optional click handler — present => card renders as a clickable button opening a StatListSheet. */
+  onClick?: () => void;
 }
 
 function countWords(text: string | null): number {
@@ -178,6 +181,12 @@ export function useDashboardData() {
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [visibilityChecks, setVisibilityChecks] = useState<VisibilityCheckItem[]>([]);
   const [hypothesisRules, setHypothesisRules] = useState<HypothesisItem[]>([]);
+  // #115: expose raw loaded arrays for downstream stat-sheet tickets (#117/#118).
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [tasks, setTasks] = useState<AgentTask[]>([]);
+  const [publishes, setPublishes] = useState<PublishRecord[]>([]);
+  const [drafts, setDrafts] = useState<AgentArtifact[]>([]);
+  const [visibilityChecksRaw, setVisibilityChecksRaw] = useState<VisibilityCheck[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -246,6 +255,12 @@ export function useDashboardData() {
         setActivities(buildActivities(tasks, publishes));
         setVisibilityChecks(buildVisibilityChecks(checks));
         setHypothesisRules(buildHypotheses(hypotheses));
+        // #115: expose raw loaded arrays (no new IPC — reusing already-loaded data).
+        setProjects(projects);
+        setTasks(tasks);
+        setPublishes(publishes);
+        setDrafts(drafts);
+        setVisibilityChecksRaw(checks);
       } finally {
         setTimeout(() => {
           if (!cancelled) setLoading(false);
@@ -266,6 +281,12 @@ export function useDashboardData() {
     activities,
     visibilityChecks,
     hypothesisRules,
+    /** #115: raw arrays for downstream stat-sheet tickets (#117/#118). */
+    projects,
+    tasks,
+    publishes,
+    drafts,
+    visibilityChecksRaw,
     loading,
   };
 }

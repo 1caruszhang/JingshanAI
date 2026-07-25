@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useTheme } from '../../hooks/use-theme';
 import { useView } from '../../context/ViewContext';
@@ -5,16 +6,34 @@ import { useAppState } from '../../context/AppStateContext';
 import StatCards from './StatCards';
 import KbHealthPanel from './KbHealthPanel';
 import { useContentDashboardData } from './useContentDashboardData';
+// #115: StatListSheet wiring (placeholder items — real content in #117/#118).
+import StatListSheet from './StatListSheet';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { BookOpen, ChevronRight } from 'lucide-react';
 import { buildKbCoverageHealth, getCoverageColor } from '@/types/domain';
+
+/** #115: sheet-key state machine for the 4 content-dashboard stat cards. */
+type ContentDashboardSheetKey = 'entries' | 'facts' | 'drafts' | 'published';
 
 export default function ContentDashboardView() {
   const { t, cls } = useTheme();
   const { navigateTo } = useView();
   const { setCurrentProject } = useAppState();
   const { stats, kbHealth, kbAssets, confirmedFacts, projectStats, loading } = useContentDashboardData();
+
+  // #115: view-layer sheet state (local useState, no new hook).
+  const [openSheet, setOpenSheet] = useState<ContentDashboardSheetKey | null>(null);
+
+  // #115: attach onClick by index (hook emits a stable order: entries, facts,
+  // drafts, published). value=0 cards stay clickable (empty state handled in
+  // the sheet — real content arrives in #117/#118).
+  const statsWithClick = loading
+    ? stats
+    : stats.map((s, i) => {
+        const key = (['entries', 'facts', 'drafts', 'published'] as const)[i];
+        return key ? { ...s, onClick: () => setOpenSheet(key) } : s;
+      });
 
   const handleOpenProject = (projectId: number) => {
     const project = projectStats.find((s) => s.project.id === projectId)?.project;
@@ -33,7 +52,7 @@ export default function ContentDashboardView() {
         </p>
       </div>
 
-      <StatCards stats={stats} loading={loading} />
+      <StatCards stats={statsWithClick} loading={loading} />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         {/* #103: Pass confirmedFacts for coverage-based health */}
@@ -102,6 +121,32 @@ export default function ContentDashboardView() {
           )}
         </Card>
       </div>
+
+      {/* #115: StatListSheet per card — placeholder items for now (#117/#118 fill content). */}
+      <StatListSheet
+        open={openSheet === 'entries'}
+        onOpenChange={(o) => !o && setOpenSheet(null)}
+        title={t.statSheetEntriesTitle ?? '知识条目'}
+        items={[]}
+      />
+      <StatListSheet
+        open={openSheet === 'facts'}
+        onOpenChange={(o) => !o && setOpenSheet(null)}
+        title={t.statSheetFactsTitle ?? '企业事实'}
+        items={[]}
+      />
+      <StatListSheet
+        open={openSheet === 'drafts'}
+        onOpenChange={(o) => !o && setOpenSheet(null)}
+        title={t.statSheetDraftsTitle ?? '稿件列表'}
+        items={[]}
+      />
+      <StatListSheet
+        open={openSheet === 'published'}
+        onOpenChange={(o) => !o && setOpenSheet(null)}
+        title={t.statSheetContentPublishedTitle ?? '已发布内容'}
+        items={[]}
+      />
     </div>
   );
 }

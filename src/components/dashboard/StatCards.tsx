@@ -2,14 +2,10 @@ import { cn } from '@/lib/utils';
 import { Skeleton } from '../ui/skeleton';
 import { EmptyState } from '../ui/empty-state';
 import { useTheme } from '../../hooks/use-theme';
-import { BarChart3 } from 'lucide-react';
-
-interface StatCardItem {
-  label: string;
-  value: string;
-  change?: string;
-  trend?: 'up' | 'down';
-}
+import { BarChart3, ChevronRight } from 'lucide-react';
+// #115: StatCardItem is defined in a single place (useDashboardData) and
+// imported by both StatCards and useContentDashboardData — no more duplicate.
+import type { StatCardItem } from './useDashboardData';
 
 interface StatCardsProps {
   stats: StatCardItem[];
@@ -39,28 +35,49 @@ export default function StatCards({ stats, loading }: StatCardsProps) {
 
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-      {stats.map((s) => (
-        <div
-          key={s.label}
-          className={cn(
-            'rounded-2xl p-4 border transition-colors',
-            cls('bg-white border-gray-100', 'bg-[#1c1c1f] border-white/5')
-          )}
-        >
-          <p className="text-xs font-semibold text-muted-foreground">{s.label}</p>
-          <p className="mt-2 text-2xl font-extrabold">{s.value}</p>
-          {s.change && (
-            <p
-              className={cn(
-                'mt-1 text-xs font-bold',
-                s.trend === 'down' ? 'text-rose-500' : 'text-emerald-500'
-              )}
-            >
-              {s.trend === 'down' ? '↓' : '↑'} {s.change}
-            </p>
-          )}
-        </div>
-      ))}
+      {stats.map((s) => {
+        // #115: onClick present => clickable button card (prototype #108 contract);
+        // onClick absent => plain div card (unchanged). value=0 stays clickable.
+        const clickable = !!s.onClick;
+        const Tag = clickable ? 'button' : 'div';
+        return (
+          <Tag
+            key={s.label}
+            {...(clickable ? { onClick: s.onClick, type: 'button' as const } : {})}
+            className={cn(
+              'relative rounded-2xl p-4 border transition-colors text-left',
+              // shared surface
+              cls('bg-white border-gray-100', 'bg-[#1c1c1f] border-white/5'),
+              clickable &&
+                cls(
+                  'cursor-pointer hover:border-gray-200 hover:shadow-sm',
+                  'hover:border-white/10 hover:bg-[#2e2e32]'
+                )
+            )}
+          >
+            <p className="text-xs font-semibold text-muted-foreground">{s.label}</p>
+            <p className="mt-2 text-2xl font-extrabold">{s.value}</p>
+            {s.change && (
+              <p
+                className={cn(
+                  'mt-1 text-xs font-bold',
+                  s.trend === 'down' ? 'text-rose-500' : 'text-emerald-500'
+                )}
+              >
+                {s.trend === 'down' ? '↓' : '↑'} {s.change}
+              </p>
+            )}
+            {clickable && (
+              <ChevronRight
+                className={cn(
+                  'absolute top-3 right-3 w-4 h-4 shrink-0',
+                  cls('text-gray-400', 'text-zinc-500')
+                )}
+              />
+            )}
+          </Tag>
+        );
+      })}
     </div>
   );
 }

@@ -27,6 +27,9 @@ export interface ContentDashboardData {
   /** #103: Confirmed facts for coverage-based health panel. */
   confirmedFacts: EnterpriseFact[];
   projectStats: ProjectKbStat[];
+  /** #115: raw arrays for downstream stat-sheet tickets (#117/#118). */
+  drafts: AgentArtifact[];
+  publishes: PublishRecord[];
   loading: boolean;
 }
 
@@ -50,6 +53,9 @@ export function useContentDashboardData(): ContentDashboardData {
   const [kbAssets, setKbAssets] = useState<KbAsset[]>([]);
   const [confirmedFacts, setConfirmedFacts] = useState<EnterpriseFact[]>([]);
   const [projectStats, setProjectStats] = useState<ProjectKbStat[]>([]);
+  // #115: expose raw arrays for downstream stat-sheet tickets (#117/#118).
+  const [drafts, setDrafts] = useState<AgentArtifact[]>([]);
+  const [publishes, setPublishes] = useState<PublishRecord[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,6 +89,9 @@ export function useContentDashboardData(): ContentDashboardData {
         setKbAssets(buildKbAssets(allEntries));
         setConfirmedFacts(allFacts.filter((f) => f.status === 'confirmed'));
         setProjectStats(projectKbStats);
+        // #115: raw arrays already loaded above — surface them for stat-sheet tickets.
+        setDrafts(drafts);
+        setPublishes(publishes);
       } finally {
         setTimeout(() => {
           if (!cancelled) setLoading(false);
@@ -96,5 +105,5 @@ export function useContentDashboardData(): ContentDashboardData {
     };
   }, []);
 
-  return { stats, kbHealth, kbAssets, confirmedFacts, projectStats, loading };
+  return { stats, kbHealth, kbAssets, confirmedFacts, projectStats, drafts, publishes, loading };
 }
