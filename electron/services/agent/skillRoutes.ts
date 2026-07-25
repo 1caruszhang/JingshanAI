@@ -16,9 +16,13 @@
  *     ticket (#62). The two `support-article-*` skills were retired (#134,
  *     merged into `consultation-article-generation`).
  *     #144/T2-c adds `news-article-generation` + `review-article-generation`
- *     routes (skills already exist as T8/T9 deliverables; routing rows added
- *     so 4 类文章生成 route 各自带 articleType，CEO 透传给 ContentAgent 调
- *     commit_article).
+ *     routes. These skill directories were created in T8 (#132) and T9 (#133)
+ *     but those tickets never added `SKILL_ROUTES` rows — only ranking +
+ *     consultation had routes. #144's AC explicitly requires "4 个 article
+ *     route 各加 articleType", so the two missing route rows are landed here
+ *     (with `articleType` populated) to make the articleType 透传链 end-to-end
+ *     functional. See the inline comment at the route rows for the full
+ *     ticket-attribution rationale.
  *   - `service` — a pure service/tool intent with no SKILL.md body (question
  *     generation, fact extraction, source discovery, claim parsing, claim
  *     review, geo review). 6 rows.
@@ -113,10 +117,15 @@ export const SKILL_ROUTES: readonly SkillRoute[] = [
     // #144/T2-c: 文章生成 route 各带 articleType，CEO 据此派发 commit_article。
     articleType: 'ranking',
   },
-  // #144/T2-c: news / review / consultation 三类文章 route。issue #144 AC 明确要求
-  // 「4 个 article route 各加 articleType」——但 review/news 之前只有 skill 目录而无
-  // 路由行（T8/T9 落地时未补路由）。为让 articleType 透传链端到端工作，本票补齐这两行。
-  // pipeline 由 executeArticlePipeline 的类型分流步骤覆盖，4 类统一带 articleType。
+  // #144/T2-c: news / review / consultation 三类文章 route。
+  //
+  // Ticket attribution: T8 (#132) 和 T9 (#133) 创建了 skill 目录但**没有补
+  // SKILL_ROUTES 行**——只有 ranking + consultation 之前有 route。#144 AC 字面要求
+  // 「4 个 article route 各加 articleType」(ranking/news/review/consultation)，前提
+  // 就是 4 个 route 都存在。为让 articleType 透传链端到端工作（CEO → task →
+  // ContentAgent.commit_article），本票补齐 news + review 两行 route。pipeline 由
+  // executeArticlePipeline 的类型分流步骤覆盖（generateByType），4 类统一带 articleType。
+  // 若未来发现 T8/T9 应该自补这两行，可以从这里拆出去——但当前归属 #144 的依据是 AC 字面。
   {
     intent: 'news-article-generation',
     skillDir: 'news-article-generation',
