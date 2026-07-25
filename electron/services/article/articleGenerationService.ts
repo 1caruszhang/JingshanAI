@@ -2,19 +2,18 @@ import {buildEvidencePack, formatEvidence, type EvidencePack} from '../ragServic
 import {getProject} from '../projectService.ts';
 import {chat} from '../llmService.ts';
 import {safeParseJson} from '../../prompts/jsonUtils.ts';
-import {runMdDrivenSkill} from '../agent/mdDrivenRunner.ts';
 import {
   createArticle,
   countConfirmedFacts,
   getClaimsByArtifactId,
   getArticleMetaByArtifactId,
   getArtifactById,
-  createRankingArticleItems,
   updateArticleStatus,
   finalizeArticleAfterGeneration,
   saveSourceRecommendation,
 } from './articleRepository.ts';
 import {parseClaims} from './claimParsingService.ts';
+import {executeArticlePipeline} from './articlePipelineService.ts';
 import type {ArticleStrategy, SupportArticleType} from './articleTypes.ts';
 import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, RankingArticleParams, SourceRecommendation} from '@/types/domain';
 
@@ -193,80 +192,22 @@ export async function regenerateClaims(artifactId: number): Promise<ArticleClaim
 export async function generateRankingArticleEntry(
   input: RankingArticleParams,
 ): Promise<GenerateArticleResult> {
-  const project = getProject(input.projectId);
-  if (!project) {
-    throw new Error(`Project ${input.projectId} not found`);
-  }
-
-  const confirmedFactsCount = countConfirmedFacts(input.projectId);
-  if (confirmedFactsCount < MIN_CONFIRMED_FACTS) {
-    throw new Error(
-      `当前项目只有 ${confirmedFactsCount} 条已确认事实，至少需要 ${MIN_CONFIRMED_FACTS} 条才能生成文章。`,
-    );
-  }
-
-  // md-driven 路径（#64 follow-up）：runMdDrivenSkill 走 tool_call 循环，
-  // 由工具执行器自动完成 create_article_placeholder / finalize_article /
-  // save_ranking_entries / parse_claims 副作用。这里通过自定义 executorContext
-  // 捕获工具创建的 artifactId，以便结束后查回 artifact/meta/claims。
-  let artifactId: number | null = null;
-  const executorContext = {
-    createArticle: (ai: Parameters<typeof createArticle>[0]) => {
-      const result = createArticle(ai);
-      artifactId = result.artifact.id;
-      return result;
-    },
-    finalizeArticle: (id: number, title: string, content: string) =>
-      finalizeArticleAfterGeneration(id, title, content),
-    createRankingArticleItems: (id: number, projId: number, entries: unknown[]) =>
-      createRankingArticleItems(id, projId, entries as Parameters<typeof createRankingArticleItems>[2]),
-    parseClaims: (id: number) => parseClaims(id) as Promise<unknown[]>,
-  };
-
-  let result;
-  try {
-    result = await runMdDrivenSkill('ranking-article-generation', {
-      projectId: input.projectId,
-      taskArgs: {
-        projectName: project.name,
-        targetQuestion: input.targetQuestion,
-        competitors: input.competitors,
-        strategy: 'ranking_article',
-      },
-      userMessage: input.targetQuestion,
-      executorContext,
-    });
-  } catch (err) {
-    if (artifactId !== null) {
-      try {
-        updateArticleStatus(artifactId, 'failed');
-      } catch {
-        // ignore secondary failure
-      }
-    }
-    throw err;
-  }
-
-  if (result.ok !== true) {
-    if (artifactId !== null) {
-      try {
-        updateArticleStatus(artifactId, 'failed');
-      } catch {
-        // ignore secondary failure
-      }
-    }
-    throw new Error(`排行榜文章生成失败：${result.errors.join('; ')}`);
-  }
-
-  if (artifactId === null) {
-    throw new Error('排行榜文章生成完成但未创建 artifact（工具循环未触发 create_article_placeholder）');
-  }
-
-  const claims = getClaimsByArtifactId(artifactId);
-  const finalArtifact = getArtifactById(artifactId)!;
-  const finalMeta = getArticleMetaByArtifactId(artifactId)!;
-
-  return {artifact: finalArtifact, meta: finalMeta, claims};
+  // T3c (#135)：IPC 路径改走确定性 pipeline（executeArticlePipeline），退役原
+  // runMdDrivenSkill tool_call 循环。pipeline 内部由 generateRankingSequence 做
+  // 4 次顺序 LLM（主题→标准→理由→正文）+ 合规/GEO/字数校验 + T1 状态机写库。
+  //
+  // 本函数保留为薄封装（向后兼容现有调用方），内部直接委托 pipeline。
+  // 失败分支（pipeline_error → failed）由 pipeline 自身的 safeTransition 处理。
+  //
+  // 注：CEO/runtime 路径（intent_router 命中 migrated:true 的 ranking）仍走
+  // runMdDrivenSkill tool_call 循环，其退役归 T2（#122）——T3a resolution 明确
+  // T3c 只保证 IPC 路径。
+  return executeArticlePipeline({
+    projectId: input.projectId,
+    articleType: 'ranking',
+    targetQuestion: input.targetQuestion,
+    competitors: input.competitors,
+  });
 }
 
 export function getArticleDetail(artifactId: number): {
