@@ -56,7 +56,7 @@ interruptOn: []
 |---|---|---|---|
 | **KnowledgeAgent** | `/agents/knowledge/AGENT.md` | 知识库管理、事实抽取 | `fact.extract`、知识库条目 CRUD |
 | **FactAgent** | `/agents/fact/AGENT.md` | 问题池生成、信源发现、Knowledge→Fact 串行 | `question.generate`、`source.discover`、事实确认流程 |
-| **ContentAgent** | `/agents/content/AGENT.md` | 文章生成全链路（标题→大纲→正文→排行榜→GEO 优化） | 14 个 content skill（title-generation、ranking-article-generation、support-article-generation、geo-content-optimizer 等） |
+| **ContentAgent** | `/agents/content/AGENT.md` | 文章生成全链路（标题→正文→排行榜→GEO 优化） | 12 个 content skill（title-generation、ranking-article-generation、consultation-article-generation、geo-content-optimizer 等） |
 | **ReviewAgent** | `/agents/review/AGENT.md` | Claim 审核 + GEO 质量审核 | `claim.review`、`geo.review`、`claim.parsing` |
 | **PublishAgent** | `/agents/publish/AGENT.md` | 发布计划 + 可见性检测 | `publish.plan`、visibility checker |
 | **GeneralPurposeAgent** | `/agents/general-purpose/AGENT.md` | 通用兜底（非标准 skill 的灵活任务） | 只读文件工具 + 受限通用工具 |
@@ -347,8 +347,7 @@ CEO 在 system prompt 中被指示：**收到用户消息后，首先调用 `int
 | `question.generate` | FactAgent |
 | `source.discover` | FactAgent |
 | `title-generation` | ContentAgent |
-| `support-article-planning` | ContentAgent |
-| `support-article-generation` | ContentAgent |
+| `consultation-article-generation` | ContentAgent |
 | `ranking-theme-selection` | ContentAgent |
 | `ranking-criteria-generation` | ContentAgent |
 | `ranking-reason-generation` | ContentAgent |

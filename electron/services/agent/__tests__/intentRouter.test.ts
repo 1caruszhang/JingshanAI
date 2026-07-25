@@ -37,12 +37,14 @@ function mockChatFn(response: {intent: string | null; confidence: number}): Chat
 }
 
 describe('SKILL_ROUTES table', () => {
-  it('has 24 entries: 17 md-driven + 6 service + 1 pause', () => {
-    assert.equal(SKILL_ROUTES.length, 24);
+  it('has 23 entries: 16 md-driven + 6 service + 1 pause', () => {
+    // 24→23 (#134): support-article-generation + support-article-planning retired,
+    // merged into consultation-article-generation (net −1 md-driven).
+    assert.equal(SKILL_ROUTES.length, 23);
     const mdDriven = SKILL_ROUTES.filter((r) => r.kind === 'md-driven');
     const service = SKILL_ROUTES.filter((r) => r.kind === 'service');
     const pause = SKILL_ROUTES.filter((r) => r.kind === 'pause');
-    assert.equal(mdDriven.length, 17);
+    assert.equal(mdDriven.length, 16);
     assert.equal(service.length, 6);
     assert.equal(pause.length, 1);
   });

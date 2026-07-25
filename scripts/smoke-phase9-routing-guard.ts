@@ -114,7 +114,7 @@ await checkAsync('#26 domain filter: local_service excludes SaaS-only skills', a
 });
 
 await checkAsync('#26 blocked route: BlockPolicyHook returns blocked', async () => {
-  const blockHook = (skillName: string) => skillName === 'support-article-planning' ? 'precondition: confirmed_facts_count > 0 not met' : null;
+  const blockHook = (skillName: string) => skillName === 'ranking-article-planning' ? 'precondition: confirmed_facts_count > 0 not met' : null;
   const result = await route('帮我生成文章大纲', {projectDomain: null}, blockHook);
   if (result.type !== 'blocked') {
     throw new Error(`expected blocked, got ${JSON.stringify(result)}`);
@@ -148,10 +148,10 @@ check('#30 requiresApproval(medium/low) === false', () => {
 });
 
 check('#30 evaluateToolRisk uses SKILL.md risk_level for known skills', () => {
-  // support-article-generation has risk_level: low in its frontmatter
-  const level = evaluateToolRisk('support-article-generation', {});
+  // consultation-article-generation has risk_level: low in its frontmatter
+  const level = evaluateToolRisk('consultation-article-generation', {});
   if (level !== 'low') {
-    throw new Error(`expected low for support-article-generation, got ${level}`);
+    throw new Error(`expected low for consultation-article-generation, got ${level}`);
   }
 });
 
