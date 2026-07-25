@@ -1,5 +1,17 @@
 # ranking-article-generation 专属工具
 
+> **退役预期（T11 / #140）**：本文件声明的 `save_ranking_entries` 是旧 tool_call
+> 循环路径的产物。#135（T3c）已把 ranking 的 IPC 路径（`article:generateRanking`）
+> 切到 `executeArticlePipeline` 确定性子序列，副作用工具（createArticle /
+> finalizeArticle / saveRankingEntries / parseClaims）改由 pipeline 代码强制执行。
+> 本 skill 的标准形态已是 `{SKILL.md + index.ts + scripts + evals + references}`，
+> 不再依赖专属工具声明。
+>
+> 但 CEO/runtime 路径 + `mdDrivenRunner` / `toolExecutors` 的 tool_call 循环
+> **当前仍活跃**（schema 内联于 `electron/services/agent/mdDrivenRunner.ts`，
+> 本文件是其文档镜像），#135 明确把这部分退役归 **T2（双路径收敛）**。故本文件
+> 暂保留，待 T2 收口 mdDriven/toolExecutors 后连同本文件一并删除。
+
 本文件声明 ranking-article-generation skill 专属的工具（JSON Schema）。
 全局工具（create_article_placeholder / finalize_article / parse_claims）由
 runtime 全局注册，不在此重复声明。

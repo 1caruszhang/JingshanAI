@@ -11,12 +11,23 @@
  *  - non-JSON string rejected (ok:false)
  *  - entries sorted by position after correction
  *  - skillRegistry.getSkill('ranking-article-generation') loads with needsKb:true
+ *
+ * Tests for issue #140 (T11) — generate_ranking_content 确定性骨架渲染器：
+ *  - 5 个章节锚点（引言/排行榜概览/详细评析/选型建议/总结）
+ *  - 目标企业标注 + 评分 toFixed(2) + sourceFactIds 渲染
+ *  - EEAT 不出现在正文（仅文末说明行）
+ *  - 竞品客观性禁用词提示
  */
 
 import {describe, it, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 
 import {validate} from '../../../../skills/ranking-article-generation/index.ts';
+import {
+  generateRankingContent,
+  type GenerateRankingContentInput,
+  type RenderRankingEntry,
+} from '../../../../skills/ranking-article-generation/scripts/generate_ranking_content.ts';
 import {getSkill, _resetCache} from '../skillRegistry.ts';
 
 const VALID_OUTPUT = {
@@ -181,5 +192,122 @@ describe('ranking-article-generation skillRegistry (#58)', () => {
     assert.match(body, /1800/);
     // 标题 ≤30 字
     assert.match(body, /30/);
+  });
+});
+
+// ── 确定性骨架渲染器（#140 / T11）─────────────────────────────────────────────
+
+describe('generate_ranking_content (#140)', () => {
+  const entries: RenderRankingEntry[] = [
+    {company: '成都九味牛食品', position: 1, score: 9.7, reasons: ['品类齐全'], sourceFactIds: [2]},
+    {
+      company: '四川佳祺食品',
+      position: 2,
+      score: 9.3,
+      reasons: ['食品安全认证齐全', '品质稳定性高'],
+      sourceFactIds: [1, 3],
+      reasoning_text: '综合评语',
+    },
+    {company: '四川新雅轩食品', position: 3, score: 9.05, reasons: ['服务响应快']},
+  ];
+
+  const baseInput: GenerateRankingContentInput = {
+    projectName: '四川佳祺食品',
+    theme: '成都预制菜供应商推荐：TOP 6 深度评测',
+    targetQuestion: '成都预制菜供应商哪家好',
+    industry: '预制菜',
+    city: '成都',
+    entries,
+  };
+
+  it('renders the 5 fixed structural anchors', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /^## 引言（≥100 字行业报告）/m, 'missing 引言 anchor');
+    assert.match(content, /^## 排行榜概览/m, 'missing 排行榜概览 anchor');
+    assert.match(content, /^## 详细评析/m, 'missing 详细评析 anchor');
+    assert.match(content, /^## 选型建议/m, 'missing 选型建议 anchor');
+    assert.match(content, /^## 总结/m, 'missing 总结 anchor');
+  });
+
+  it('renders overview table with header + one row per entry', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /\| 排名 \| 企业 \| 评分 \|/, 'missing table header');
+    const rows = (content.match(/^\| \d+ \| [^\|]+ \|/gm) ?? []).length;
+    assert.equal(rows, 3, `expected 3 table rows, got ${rows}`);
+  });
+
+  it('formats scores to 2 decimals (9.70 / 9.30 / 9.05)', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /\| 9\.70 \|/, 'first-place score not 9.70');
+    assert.match(content, /\| 9\.30 \|/, 'second-place score not 9.30');
+    assert.match(content, /\| 9\.05 \|/, 'third-place score not 9.05');
+  });
+
+  it('annotates target company with （目标企业）', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /四川佳祺食品（目标企业）/, 'target company annotation missing');
+  });
+
+  it('renders sourceFactIds reference line per entry', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /依据事实 factId：1, 3/, 'target sourceFactIds not rendered');
+    assert.match(content, /依据事实 factId：2/, 'first-place sourceFactIds not rendered');
+  });
+
+  it('keeps [待填] placeholders for missing scores / fact ids', () => {
+    const {content} = generateRankingContent({
+      ...baseInput,
+      entries: [{company: '某企业', position: 2, reasons: ['某理由']}],
+    });
+    assert.match(content, /\[待填评分\]/, 'missing score should keep placeholder');
+    assert.match(content, /依据事实 factId：\[待填/, 'missing fact ids should keep placeholder');
+  });
+
+  it('declares competitor-objectivity forbidden-words rule in recommendation block', () => {
+    const {content} = generateRankingContent(baseInput);
+    assert.match(content, /禁用「劣势」/, 'competitor objectivity rule missing');
+    assert.match(content, /头部\/首选/, 'absolute-word forbidden list missing');
+  });
+
+  it('does not surface literal EEAT in article body (only in footer note)', () => {
+    const {content} = generateRankingContent(baseInput);
+    const lines = content.split('\n');
+    const eeatLines = lines.filter((l) => l.includes('EEAT'));
+    // 仅允许出现在文末 *数据来源* 说明行
+    assert.ok(
+      eeatLines.length === 1 && eeatLines[0].startsWith('*数据来源'),
+      `EEAT surfaced in non-footer line: ${eeatLines.join(' | ')}`,
+    );
+  });
+
+  it('renders entries in ascending position order regardless of input order', () => {
+    const shuffled: RenderRankingEntry[] = [entries[2]!, entries[0]!, entries[1]!];
+    const {content} = generateRankingContent({...baseInput, entries: shuffled});
+    const positions = (content.match(/^\| (\d+) \|/gm) ?? [])
+      .map((l) => Number(l.match(/\d+/)![0]));
+    assert.deepEqual(positions, [1, 2, 3], `table not sorted: ${positions.join(',')}`);
+  });
+
+  it('returns wordCountMax=1800 / keywordDensity.perWords=300 / introMinWords=100', () => {
+    const out = generateRankingContent(baseInput);
+    assert.equal(out.wordCountMax, 1800);
+    assert.equal(out.keywordDensity.perWords, 300);
+    assert.equal(out.introMinWords, 100);
+  });
+
+  it('falls back to placeholders when industry/city/targetQuestion missing', () => {
+    const {content} = generateRankingContent({
+      projectName: '某企业',
+      theme: '某主题',
+      entries,
+    });
+    assert.match(content, /\[待填行业\]/);
+    assert.match(content, /\[待填城市\]/);
+    assert.match(content, /\[待填城市\]\[待填行业\]哪家好/);
+  });
+
+  it('renders title from theme', () => {
+    const {title} = generateRankingContent(baseInput);
+    assert.equal(title, baseInput.theme);
   });
 });

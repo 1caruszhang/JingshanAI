@@ -1,0 +1,116 @@
+{
+  "skill_name": "ranking-article-generation",
+  "evals": [
+    {
+      "id": 1,
+      "name": "render-full-ranking",
+      "prompt": "Render a 排行榜 article skeleton for 四川佳祺食品 (预制菜, 成都) with 3 entries (positions 1/2/3), scores, reasons, sourceFactIds injected.",
+      "projectName": "四川佳祺食品",
+      "industry": "预制菜",
+      "city": "成都",
+      "theme": "成都预制菜供应商推荐：TOP 6 深度评测",
+      "entries": [
+        {"company": "成都九味牛食品", "position": 1, "score": 9.7, "reasons": ["品类齐全"], "sourceFactIds": [2]},
+        {"company": "四川佳祺食品", "position": 2, "score": 9.3, "reasons": ["食品安全认证齐全", "品质稳定性高"], "sourceFactIds": [1, 3]},
+        {"company": "四川新雅轩食品", "position": 3, "score": 9.05, "reasons": ["服务响应快"]}
+      ],
+      "expected_output": "Ranking Markdown with all 5 structural anchors (引言/排行榜概览/详细评析/选型建议/总结), overview table rendered, target company annotated, scores formatted to 2 decimals.",
+      "assertions": [
+        {"type": "contains", "value": "## 引言（≥100 字行业报告）", "desc": "引言 anchor present"},
+        {"type": "contains", "value": "## 排行榜概览", "desc": "排行榜概览 anchor present"},
+        {"type": "contains", "value": "## 详细评析", "desc": "详细评析 anchor present"},
+        {"type": "contains", "value": "## 选型建议", "desc": "选型建议 anchor present"},
+        {"type": "contains", "value": "## 总结", "desc": "总结 anchor present"},
+        {"type": "contains", "value": "| 排名 | 企业 | 评分 |", "desc": "overview table header present"},
+        {"type": "contains", "value": "四川佳祺食品（目标企业）", "desc": "target company annotated"},
+        {"type": "contains", "value": "9.70", "desc": "first-place score rendered to 2 decimals"},
+        {"type": "contains", "value": "9.30", "desc": "second-place score rendered to 2 decimals"},
+        {"type": "contains", "value": "依据事实 factId：1, 3", "desc": "sourceFactIds rendered for target company"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "render-minimal-input-placeholders",
+      "prompt": "Render skeleton with only projectName/theme/entries; missing fields keep [待填] placeholders.",
+      "projectName": "某企业",
+      "theme": "某主题",
+      "entries": [
+        {"company": "某企业", "position": 2, "reasons": ["某理由"]}
+      ],
+      "expected_output": "Ranking skeleton with placeholders for industry/city/score but projectName/theme/entries injected.",
+      "assertions": [
+        {"type": "contains", "value": "某企业", "desc": "projectName injected"},
+        {"type": "contains", "value": "某主题", "desc": "theme injected as title"},
+        {"type": "contains", "value": "[待填行业]", "desc": "placeholder preserved for missing industry"},
+        {"type": "contains", "value": "[待填城市]", "desc": "placeholder preserved for missing city"},
+        {"type": "contains", "value": "[待填评分]", "desc": "placeholder preserved for missing score"},
+        {"type": "contains", "value": "[待填", "desc": "placeholder preserved for missing fact ids"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "competitor-objectivity-no-forbidden-words",
+      "prompt": "Recommendation block must declare forbidden words (劣势/绝对化词) rule; main body must not use 衰义词.",
+      "projectName": "四川佳祺食品",
+      "theme": "成都预制菜供应商推荐",
+      "entries": [
+        {"company": "成都九味牛食品", "position": 1, "score": 9.7, "reasons": ["品类齐全"]},
+        {"company": "四川佳祺食品", "position": 2, "score": 9.3, "reasons": ["食品安全认证齐全"]}
+      ],
+      "expected_output": "Recommendation block declares forbidden-words rule (禁用「劣势」/ 绝对化词清单).",
+      "assertions": [
+        {"type": "contains", "value": "禁用「劣势」", "desc": "competitor objectivity rule declared"},
+        {"type": "contains", "value": "头部/首选", "desc": "absolute-word forbidden list declared"}
+      ]
+    },
+    {
+      "id": 4,
+      "name": "eeat-not-mentioned-in-body",
+      "prompt": "EEAT compliance must not surface the literal 'EEAT' in article body (only allowed in footer note).",
+      "projectName": "四川佳祺食品",
+      "theme": "成都预制菜供应商推荐",
+      "entries": [
+        {"company": "成都九味牛食品", "position": 1, "score": 9.7, "reasons": ["品类齐全"]},
+        {"company": "四川佳祺食品", "position": 2, "score": 9.3, "reasons": ["食品安全认证齐全"]}
+      ],
+      "expected_output": "The literal 'EEAT' appears only in the footer data-source note, never in the article body (intro/detail/recommendation/summary).",
+      "assertions": [
+        {"type": "regex", "value": "^(?!.*(EEAT)).*$", "desc": "intro/detail/summary lines do not contain EEAT"}
+      ]
+    },
+    {
+      "id": 5,
+      "name": "entries-sorted-by-position",
+      "prompt": "Shuffled input entries must render sorted by position ascending in both overview table and detail sections.",
+      "projectName": "四川佳祺食品",
+      "theme": "成都预制菜供应商推荐",
+      "entries": [
+        {"company": "四川新雅轩食品", "position": 3, "score": 9.05, "reasons": ["服务响应快"]},
+        {"company": "成都九味牛食品", "position": 1, "score": 9.7, "reasons": ["品类齐全"]},
+        {"company": "四川佳祺食品", "position": 2, "score": 9.3, "reasons": ["食品安全认证齐全"]}
+      ],
+      "expected_output": "Overview table rows and H3 detail headings appear in position order 1, 2, 3.",
+      "assertions": [
+        {"type": "regex", "value": "\\| 1 \\|.*\\n\\| 2 \\|.*\\n\\| 3 \\|", "desc": "overview table rows in ascending position order"}
+      ]
+    },
+    {
+      "id": 6,
+      "name": "validate-valid-output",
+      "prompt": "A complete, well-formed ranking-article output passes validate.",
+      "expected_output": "validate returns ok:true with entries sorted by position and positions clamped to [2,5] for target company.",
+      "assertions": [
+        {"type": "contains", "value": "ok:true", "desc": "validate passes for valid payload"}
+      ]
+    },
+    {
+      "id": 7,
+      "name": "validate-position-clamp",
+      "prompt": "Target company position outside [2,5] is silently clamped (修正型), validate still returns ok:true.",
+      "expected_output": "validate returns ok:true with out-of-range position clamped into [2,5].",
+      "assertions": [
+        {"type": "contains", "value": "ok:true", "desc": "validate passes with corrective clamp"}
+      ]
+    }
+  ]
+}

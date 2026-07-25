@@ -81,3 +81,75 @@ function safeParseJson(text: string): unknown {
     return null;
   }
 }
+
+// ── md-driven validate layer (T11 / #140) ───────────────────────────────────
+//
+// ranking-criteria-generation 的硬约束见 SKILL.md。本 validate 是 runtime 强制层
+// （mdDrivenRunner 调用），负责：
+//   1. JSON parse（含 ```json fence 剥离）— 拒绝型
+//   2. Zod safeParse — criteria 2-8 条、每条 name/weight/description 非空、
+//      weight ∈ [0,1] = 拒绝型
+//
+// 修正型：
+//   - criteria 按 weight 降序排序（高权重优先，便于评审阅读）
+//   - weight 总和归一化到 1.0（SYSTEM_PROMPT 要求之和=1.0；LLM 偶有漂移时静默纠正）
+//
+// 与 ranking-article-generation / review / consultation 的 validate 范式 1:1 对齐
+// （T11 统一 4 类文章 skill 形态）。本 skill 是 T3a 确定性子序列的中间类型
+// （第 2 步：评选标准），不是 self-contained 文章 skill，故无 scripts/references——
+// 只补 validate 层。
+
+export type ValidationResult =
+  | {ok: true; data: RankingCriteriaGenerationOutput}
+  | {ok: false; errors: string[]};
+
+export interface ValidationContext {
+  evidencePack?: EvidencePack;
+}
+
+/**
+ * 校验 ranking-criteria-generation 的 LLM 原始输出。
+ *
+ * 硬约束分型：
+ *  - 修正型：criteria 按 weight 降序；weight 总和归一化到 1.0（漂移容忍）。
+ *  - 拒绝型：JSON parse 失败、Zod 失败（criteria <2 或 >8、weight 越界、字段空）→ ok:false。
+ *
+ * 接受 JSON 字符串（含 ```json fence）、或已解析对象。
+ */
+export async function validate(
+  rawOutput: string | unknown,
+  _ctx?: ValidationContext,
+): Promise<ValidationResult> {
+  let parsed: unknown = rawOutput;
+  if (typeof rawOutput === 'string') {
+    parsed = safeParseJson(rawOutput);
+    if (parsed === null) {
+      return {ok: false, errors: ['JSON parse failed: invalid JSON']};
+    }
+  }
+
+  const result = OutputSchema.safeParse(parsed);
+  if (!result.success) {
+    return {
+      ok: false,
+      errors: result.error.issues.map(
+        (i) => `${i.path.join('.')}: ${i.message}`,
+      ),
+    };
+  }
+
+  const data = result.data as RankingCriteriaGenerationOutput;
+
+  // 修正型 1：criteria 按 weight 降序（高权重优先）
+  data.criteria.sort((a, b) => b.weight - a.weight);
+
+  // 修正型 2：weight 总和归一化到 1.0（LLM 漂移容忍，禁 0 除）
+  const sum = data.criteria.reduce((acc, c) => acc + c.weight, 0);
+  if (sum > 0 && Math.abs(sum - 1) > 1e-6) {
+    for (const c of data.criteria) {
+      c.weight = Math.round((c.weight / sum) * 1e6) / 1e6;
+    }
+  }
+
+  return {ok: true, data};
+}
