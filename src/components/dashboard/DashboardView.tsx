@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useTheme } from '../../hooks/use-theme';
+import { useView } from '../../context/ViewContext';
 import { useAppState } from '../../context/AppStateContext';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import StatCards from './StatCards';
 import ActivityChart from './ActivityChart';
 import ActionItemsPanel from './ActionItemsPanel';
@@ -9,6 +12,7 @@ import RecentActivityFeed from './RecentActivityFeed';
 import VisibilityPanel from './VisibilityPanel';
 import HypothesisPanel from './HypothesisPanel';
 import { useDashboardData } from './useDashboardData';
+import type { StatListItem } from './StatListSheet';
 // #115: StatListSheet wiring (placeholder items — real content in #117/#118).
 import StatListSheet from './StatListSheet';
 
@@ -17,7 +21,8 @@ type DashboardSheetKey = 'projects' | 'tasks' | 'published' | 'visibility';
 
 export default function DashboardView() {
   const { t, cls, lang } = useTheme();
-  const { currentUser } = useAppState();
+  const { navigateTo } = useView();
+  const { currentUser, setCurrentProject } = useAppState();
   const {
     stats,
     trend,
@@ -25,11 +30,15 @@ export default function DashboardView() {
     activities,
     visibilityChecks,
     hypothesisRules,
+    projects,
     loading,
   } = useDashboardData();
 
   // #115: view-layer sheet state (local useState, no new hook).
   const [openSheet, setOpenSheet] = useState<DashboardSheetKey | null>(null);
+
+  // #117: close the current sheet (used by empty-state CTAs before navigating).
+  const closeSheet = () => setOpenSheet(null);
 
   // #115: the hook returns plain stats; the view attaches onClick handlers by
   // index (the hook always emits stats in a stable order: projects, tasks,
@@ -46,6 +55,21 @@ export default function DashboardView() {
   const greeting = userName
     ? (lang === 'zh' ? `你好，${userName}` : `Hello, ${userName}`)
     : t.greeting;
+
+  // #117: build per-project rows for the 项目数 sheet. useDashboardData only
+  // exposes the Project[] list (no per-project fact/entry counts), so the
+  // secondary line shows the project's updated_at. Clicking selects the project
+  // and deep-links into kbIngest's default profile tab.
+  const projectItems: StatListItem[] = projects.map((p) => ({
+    id: p.id,
+    primary: p.name,
+    secondary: p.updated_at,
+    trailing: <Badge variant="secondary">{p.updated_at}</Badge>,
+    onClick: () => {
+      setCurrentProject(p);
+      navigateTo('kbIngest', { projectId: p.id });
+    },
+  }));
 
   return (
     <div className="space-y-6 pb-8">
@@ -74,13 +98,29 @@ export default function DashboardView() {
         <HypothesisPanel rules={hypothesisRules} loading={loading} />
       </div>
 
-      {/* #115: StatListSheet per card — placeholder items for now (#117/#118 fill content). */}
+      {/* #117: projects sheet — per-project rows, click → setCurrentProject + kbIngest. */}
       <StatListSheet
         open={openSheet === 'projects'}
         onOpenChange={(o) => !o && setOpenSheet(null)}
         title={t.statSheetProjectsTitle ?? '项目列表'}
-        items={[]}
+        subtitle={projects.length > 0 ? t.statSheetAcrossProjects.replace('{n}', String(projects.length)) : undefined}
+        items={projectItems}
+        empty={{
+          message: t.statSheetNoProjects ?? '暂无项目',
+          cta: (
+            <Button
+              size="sm"
+              onClick={() => {
+                closeSheet();
+                navigateTo('kbCreate', { reset: true });
+              }}
+            >
+              {t.statSheetCreateProject ?? '新建项目'}
+            </Button>
+          ),
+        }}
       />
+      {/* #118 fills content for the 3 read-only cards below. */}
       <StatListSheet
         open={openSheet === 'tasks'}
         onOpenChange={(o) => !o && setOpenSheet(null)}
