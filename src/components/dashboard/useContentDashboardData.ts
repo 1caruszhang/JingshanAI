@@ -7,6 +7,7 @@ import type {
   EnterpriseFact,
   AgentArtifact,
   PublishRecord,
+  Project,
 } from '../../types/domain';
 import type { KbAsset, KbHealth, StatCardItem } from './useDashboardData';
 import { buildKbHealth, buildKbAssets } from './useDashboardData';
@@ -45,7 +46,20 @@ export function useContentDashboardData(): ContentDashboardData {
 
     async function load() {
       try {
-        const projects = await projectService.getAll();
+        // #137: projectService.getAll() is the top-level IPC that gates
+        // everything else — if it rejects (any Electron IPC error), the
+        // downstream Promise.all never runs and setStats never executes,
+        // leaving stats=[] so StatCards renders its non-clickable EmptyState
+        // placeholder. Catch it so projects degrades to [] and setStats still
+        // emits four value=0 clickable cards (spec #113 "value=0 仍可点不置灰").
+        // draftService/publishService below already `.catch(() => [])`
+        // individually, and loadProjectKbStats is internally defensive (#128).
+        let projects: Project[] = [];
+        try {
+          projects = await projectService.getAll();
+        } catch {
+          projects = [];
+        }
 
         // 跨项目聚合 KB + 内容生产资产
         const [projectKbStats, drafts, publishes] = await Promise.all([

@@ -203,7 +203,20 @@ export function useDashboardData() {
 
     async function load() {
       try {
-        const projects = await projectService.getAll();
+        // #137: every top-level IPC gets its own try/catch so a single
+        // rejection degrades that branch to an empty/0 default instead of
+        // aborting the whole load(). Without this, any one reject (e.g. an
+        // Electron main-process IPC error) jumps straight to `finally`, the
+        // `setStats(...)` below never runs, `stats` stays [], and StatCards
+        // renders its non-clickable EmptyState placeholder — violating spec
+        // #113's "value=0 仍可点不置灰" (cards should ALWAYS render). The
+        // currentProject-scoped IPCs already had individual try/catch.
+        let projects: Project[] = [];
+        try {
+          projects = await projectService.getAll();
+        } catch {
+          projects = [];
+        }
         const projectCount = projects.length;
 
         // #128: kick off the per-project KB aggregate (entries + facts per

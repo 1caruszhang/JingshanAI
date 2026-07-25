@@ -1,7 +1,7 @@
 import {test, expect} from '@playwright/test';
 
 /**
- * #136 / #119: Dashboard stat-card → StatListSheet E2E (empty-state edition).
+ * #136 / #119 / #137: Dashboard stat-card → StatListSheet E2E (empty-state edition).
  *
  * Test seam: the RENDERER in browser mode (http://localhost:3000 via
  * `npm run dev:web`). Navigation is renderer-only (React Context), so a plain
@@ -20,43 +20,33 @@ import {test, expect} from '@playwright/test';
  * Bug 2 by guarding the bridge.
  *
  * #127 part 2, however, chose to REJECT IPC in dev:web (clear Error) rather
- * than mock `window.electron`. That has a consequence the original #119 note
- * did not anticipate and that this ticket discovered:
+ * than mock `window.electron`. That left the dashboard hooks with a secondary
+ * production usability bug: the top-level `projectService.getAll()` call in
+ * useDashboardData.load() / useContentDashboardData.load() was NOT wrapped in
+ * its own try/catch, so on reject the whole load() threw, setStats never ran,
+ * stats stayed [], and StatCards rendered its non-clickable EmptyState
+ * placeholder ("暂无统计数据") — all four cards vanished. That violated spec
+ * #113's "value=0 仍可点不置灰" intent (cards should ALWAYS render; empty state
+ * belongs inside the sheet).
  *
- *   In dev:web, projectService.getAll() rejects. Inside useDashboardData.load()
- *   (src/components/dashboard/useDashboardData.ts) that call is NOT wrapped in
- *   its own try/catch — so the whole async load() throws, control jumps to the
- *   finally, loading flips to false, BUT the `stats` state is never populated
- *   (it stays []). StatCards then renders its EmptyState placeholder
- *   ("暂无统计数据") — a plain <div>, NOT four clickable buttons. The same is
- *   true for useContentDashboardData on the content dashboard.
+ * #137 FIXED that: each top-level IPC now has its own try/catch so a single
+ * reject degrades that branch to empty/0 while setStats still runs. Under the
+ * dev:web reject path BOTH dashboards now render four value=0 CLICKABLE cards
+ * instead of the "暂无统计数据" placeholder.
  *
- * In other words: the spec #113 design intent ("value=0 cards stay clickable,
- * empty state handled inside the sheet") only holds when the projects IPC
- * resolves. Under the dev:web reject path there are NO clickable stat cards at
- * all, so the three card→sheet contracts literally cannot be exercised without
- * either (a) mocking the IPC, or (b) changing app source. This ticket is
- * explicitly forbidden from doing either.
- *
- * Resolution (per the ticket's escape clause "adjust the test to the minimal
- * verifiable contract, or keep it .skip with a clear documented reason"):
- *   - The 3 card→sheet tests below are KEPT .skip with the corrected, current
- *     blocker reason. The OLD skip note (TDZ + missing window.electron mock)
- *     was stale post-#127 and is replaced with the accurate reject-path
- *     finding above. They will flip green once a mock-infra ticket lands a
- *     seeded Project[] (or once the hook catches the projects fetch and the
- *     app degrades to four value=0 cards — whichever comes first).
- *   - Three LIVE empty-state regression tests are added that verify the
- *     contracts which DO hold in dev:web today: the renderer mounts (locks the
- *     #127 fix against regressions), sidebar navigation works, and both
- *     dashboards degrade to their empty-state copy under the reject path.
+ * Consequence (this file): the empty-state copy test is flipped to assert the
+ * four value=0 cards (not the placeholder), and the three card→sheet tests
+ * that were .skip'd since #119 are now LIVE — cards are clickable again, so
+ * the empty-state sheet contracts (暂无项目 + 新建项目 CTA, 请先选择项目 +
+ * 选择项目 CTA, plain dialog open + Escape) are fully exercisable in dev:web
+ * with zero mock infra.
  *
  * All assertions are EXTERNAL BEHAVIOR ONLY (spec #113): visible text, dialog
  * presence, navigation outcomes. No React state, className, or internal
  * function assertions.
  */
 
-test.describe('Dashboard empty-state regression (#136 — dev:web post-#127)', () => {
+test.describe('Dashboard stat-card → sheet regression (#136 + #137 — dev:web empty state)', () => {
   // ---------------------------------------------------------------------------
   // LIVE: contracts that hold under dev:web's reject-not-mock empty state.
   // ---------------------------------------------------------------------------
@@ -89,38 +79,48 @@ test.describe('Dashboard empty-state regression (#136 — dev:web post-#127)', (
     await expect(page.getByText('跨项目聚合知识库与内容生产资产，掌握全局健康度。')).toBeVisible();
   });
 
-  test('both dashboards degrade to empty-state copy under the IPC reject path', async ({page}) => {
-    // dev:web rejects every IPC (#127 part 2). useDashboardData /
-    // useContentDashboardData both throw inside load() before populating
-    // stats, so StatCards renders its EmptyState placeholder. This locks that
-    // degradation as the documented current behavior — a future change that
-    // makes the hook catch the projects fetch (and thus emit four value=0
-    // clickable cards) will flip this test and the .skip'd card→sheet tests
-    // should be revisited together.
+  test('both dashboards render four value=0 clickable cards under the IPC reject path (#137)', async ({page}) => {
+    // dev:web rejects every IPC (#127 part 2). Pre-#137 that aborted load()
+    // before setStats ran, so StatCards rendered its "暂无统计数据" EmptyState
+    // placeholder (a plain div, no buttons). #137 gave the top-level
+    // projectService.getAll() its own try/catch in both hooks so it degrades
+    // to [] and setStats still emits four value=0 cards — clickable via
+    // DashboardView/ContentDashboardView's statsWithClick wiring. This locks
+    // that spec #113 contract ("value=0 仍可点不置灰") against regression.
     await page.goto('/', {waitUntil: 'domcontentloaded'});
     await expect(page.getByText('随时掌控 GEO 优化与发布运行趋势。')).toBeVisible({timeout: 15_000});
-    await expect(page.getByText('暂无统计数据')).toBeVisible();
 
+    // NOT the empty-state placeholder — the four cards render as buttons.
+    await expect(page.getByText('暂无统计数据')).toBeHidden();
+    const projectCard = page.getByRole('button', {name: /项目数/});
+    await expect(projectCard).toBeVisible();
+
+    // The card value renders as '0' under the reject path (projectCount=0).
+    // value=0 cards stay clickable per spec #113.
+    await expect(projectCard).toContainText('0', {useInnerText: true});
+
+    // Same contract on the content dashboard.
     await page.getByRole('button', {name: '内容资产'}).click();
     await expect(page.getByRole('heading', {level: 1, name: '内容资产看板'})).toBeVisible();
-    await expect(page.getByText('暂无统计数据')).toBeVisible();
+    await expect(page.getByText('暂无统计数据')).toBeHidden();
+    const factsCard = page.getByRole('button', {name: /企业事实/});
+    await expect(factsCard).toBeVisible();
+    await expect(factsCard).toContainText('0', {useInnerText: true});
   });
 
   // ---------------------------------------------------------------------------
-  // SKIPPED: the three card→sheet contracts. NOT verifiable in dev:web today.
-  // See file header for the full reason. Kept (not deleted) so the moment a
-  // mock-infra ticket — or a hook change that catches the projects fetch —
-  // lands, these flip live and cover the seed-data / empty-card paths.
+  // LIVE (flipped from .skip by #137): the three card→sheet contracts.
+  // #137 made the cards render (value=0, clickable) under the dev:web reject
+  // path, so these are now exerciable with no mock infra. Each covers the
+  // empty-state contract the sheet shows when the backing data is absent.
   // ---------------------------------------------------------------------------
 
-  test.skip('项目数 card → projects sheet opens; empty-state CTA present; Escape closes', async ({page}) => {
-    // BLOCKER (current, post-#127): in dev:web projectService.getAll() rejects
-    // and useDashboardData.load() does not catch it, so stats stays [] and
-    // StatCards renders the non-clickable EmptyState placeholder — there is no
-    // 项目数 button to click. The contract (click → dialog appears → empty
-    // shows 「暂无项目」 + 「新建项目」 CTA → Escape closes) becomes runnable
-    // once either a seeded Project[] mock exists OR the hook degrades to four
-    // value=0 cards. Source-verified selectors for when that lands:
+  test('项目数 card → projects sheet opens; empty-state CTA present; Escape closes', async ({page}) => {
+    // Pre-#137 this was .skip'd because no 项目数 button rendered in dev:web
+    // (load() aborted before setStats). #137 catches projectService.getAll(),
+    // so the card renders as value=0 and is clickable. Contract: click →
+    // dialog appears → empty shows 「暂无项目」 + 「新建项目」 CTA → Escape
+    // closes. Source-verified selectors:
     //   - card label: hardcoded '项目数' (useDashboardData.ts, not i18n)
     //   - sheet title: i18n statSheetProjectsTitle === '项目列表'
     //   - empty message: statSheetNoProjects === '暂无项目'
@@ -141,10 +141,11 @@ test.describe('Dashboard empty-state regression (#136 — dev:web post-#127)', (
     await expect(sheet).toBeHidden();
   });
 
-  test.skip('生成任务 card (no current project) → sheet shows 选择项目 CTA', async ({page}) => {
-    // BLOCKER: same as above — no 生成任务 button renders in dev:web empty
-    // state. Contract (#118): currentProject=null routes the sheet to a
-    // 「请先选择项目」 message + 「选择项目」 CTA. Source-verified selectors:
+  test('生成任务 card (no current project) → sheet shows 选择项目 CTA', async ({page}) => {
+    // Pre-#137 this was .skip'd (no 生成任务 button in dev:web). #137 makes
+    // the card render as value=0 and clickable. Contract (#118): currentProject
+    // = null routes the sheet to a 「请先选择项目」 message + 「选择项目」 CTA.
+    // Source-verified selectors:
     //   - card label: hardcoded '生成任务' (useDashboardData.ts)
     //   - sheet title: statSheetTasksTitle === '生成任务'
     //   - empty message: statSheetSelectProjectFirst === '请先选择项目'
@@ -161,10 +162,11 @@ test.describe('Dashboard empty-state regression (#136 — dev:web post-#127)', (
     await expect(sheet.getByRole('button', {name: /选择项目/})).toBeVisible();
   });
 
-  test.skip('企业事实 card → facts sheet opens; Escape closes', async ({page}) => {
-    // BLOCKER: same reject-path issue on the content dashboard — no 企业事实
-    // button renders in dev:web empty state. Contract: click → dialog appears
-    // → Escape closes (radix native). Source-verified selectors:
+  test('企业事实 card → facts sheet opens; Escape closes', async ({page}) => {
+    // Pre-#137 this was .skip'd (no 企业事实 button in dev:web). #137 makes
+    // the card render as value=0 and clickable on the content dashboard.
+    // Contract: click → dialog appears → Escape closes (radix native).
+    // Source-verified selectors:
     //   - sidebar nav (dashboard → content dashboard): '内容资产'
     //     (i18n zh.contentDashboard; Sidebar.tsx mainMenu)
     //   - card label: hardcoded '企业事实' (useContentDashboardData.ts)
