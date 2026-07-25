@@ -1,15 +1,42 @@
 import type {IpcChannels} from '../../electron/ipc/channels.ts';
 import type {CeoEvent, InterruptDecision} from '../types/domain.ts';
 
+/**
+ * #127 part 2: dev:web (browser-only, no Electron main process) does not inject
+ * `window.electron`, so every IPC call would throw an uncaught TypeError and
+ * break the renderer. All IPC is funneled through `api` below, so we guard here
+ * once: when the bridge is missing, reject with a clear Error instead of
+ * throwing synchronously. Callers (e.g. useDashboardData) already wrap IPC in
+ * try/catch and degrade to empty state, so this is the only safety net needed.
+ *
+ * Production behavior (real Electron, where `window.electron` exists) is
+ * unchanged — the call is forwarded verbatim with identical channel names,
+ * args, and return shapes.
+ */
+const ELECTRON_BRIDGE_MISSING =
+  'electron bridge unavailable (dev:web mode): window.electron is undefined';
+
 export const api = {
   invoke: <T extends keyof IpcChannels>(
     channel: T,
     ...args: Parameters<IpcChannels[T]>
   ): Promise<ReturnType<IpcChannels[T]>> => {
+    if (typeof window === 'undefined' || !window.electron) {
+      // Reject (not throw) so callers awaiting the IPC land in their catch
+      // block instead of the renderer crashing with an uncaught error.
+      return Promise.reject(new Error(ELECTRON_BRIDGE_MISSING));
+    }
     return window.electron.invoke(channel, ...args);
   },
 
   on: (channel: string, callback: (...args: unknown[]) => void) => {
+    if (typeof window === 'undefined' || !window.electron) {
+      // No-op + return a no-op cleanup. Subscriptions are setup-time side
+      // effects; rejecting here would crash callers that wire listeners
+      // unconditionally at mount. The cleanup contract (return a function)
+      // is preserved.
+      return () => {};
+    }
     return window.electron.on(channel, callback);
   },
 };

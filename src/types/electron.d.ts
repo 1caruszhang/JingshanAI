@@ -12,7 +12,11 @@ export interface WindowControls {
 
 declare global {
   interface Window {
-    electron: {
+    // Optional: only present in the real Electron runtime (exposed by
+    // electron/preload.ts). In dev:web (browser-only, no main process) this is
+    // `undefined`, so consumers must guard before use. src/lib/electron-api.ts
+    // centralizes that guard for IPC.
+    electron?: {
       invoke: <T extends keyof IpcChannels>(
         channel: T,
         ...args: Parameters<IpcChannels[T]>
