@@ -72,7 +72,11 @@ export const intentRouterTool = tool(
     description: `分析用户消息意图，映射到对应的 skill 或返回路由建议。
 
 返回类型：
-- skill: {type:"skill", skillName, kind, confidence, migrated} — 命中具体 skill
+- skill: {type:"skill", skillName, kind, confidence, migrated, articleType?} — 命中具体 skill
+  · 文章生成 route（ranking/news/review/consultation）会带 articleType 字段；CEO 拿到后
+    通过 task(content-agent, description="... articleType=xxx ...") 派发，ContentAgent 据
+    description 里的 articleType 调 commit_article({projectId, articleType})。
+  · 其余 skill 不带 articleType（如 title-generation / service / pause）。
 - blocked: {type:"blocked", skillName, reason} — 前置条件不满足
 - clarify: {type:"clarify", candidates: [{intent, confidence}]} — 意图模糊
 - fallback: {type:"fallback", mode:"status_diagnosis"} — 无匹配

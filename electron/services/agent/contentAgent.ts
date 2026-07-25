@@ -1,18 +1,27 @@
 /**
  * contentAgent.ts
  *
- * ContentAgent 子 agent 工厂（#82 + #83 + #84）。
+ * ContentAgent 子 agent 工厂（#82 + #83 + #84 + #144/T2-c 改造）。
  *
  * 创建 DeepAgents SubAgent spec，供 CEO DeepAgent 的 task 工具派发。
- * ContentAgent 持有 12 个 content skill 工具，负责：
- * - 标题生成（title_generate）
- * - 排行榜全流水线（theme → criteria → reason → plan → article）
- * - GEO 优化器（citation / structured / content / sentiment / multilingual / local）
  *
- * 注：原 support-article-planning / support-article-generation 两个工具已退役（#134，
- * 合并进 consultation-article-generation skill）。咨询类文章接入 pipeline 归 T3c (#135)。
+ * #144/T2-c 改造定位：ContentAgent 是「调用确定性 pipeline 的 agent 入口」。
+ * - **退役 5 个 ranking 工具**（ranking_theme_select / ranking_criteria_generate /
+ *   ranking_reason_generate / ranking_article_plan / ranking_article_generate）：
+ *   pipeline（executeArticlePipeline → generateRankingSequence）已等价实现，
+ *   ContentAgent 不再重复 ranking 生成逻辑（消除双源漂移）。
+ * - **新增 commit_article 工具**：input `{projectId, articleType}`（articleType
+ *   必填无 fallback）；内部 checkConfirmedFacts + checkSelectedQuestion 守门（失败
+ *   返回结构化错误，让 CEO 引导用户去 QuestionPoolView）；读 selected question 作
+ *   targetQuestion；调 executeArticlePipeline 传闭包 taskId。
+ * - **工厂改为接收 taskId**：`createContentAgent(taskId)`，taskId 通过闭包注入到
+ *   commit_article，使 agent 起的 task 与生成的 artifact 关联（task:artifact = 1:N）。
  *
- * interruptOn: {} — ContentAgent 工具均为纯生成，无破坏性写入，不需要 HITL。
+ * 保留：title_generate（与 IPC title:generate 双份，记 follow-up）+ 6 个 GEO 优化器
+ * （geo_*，不写库，T6 后续审视）。
+ *
+ * interruptOn: {} — ContentAgent 工具均为纯生成或确定性 pipeline 调用，无破坏性
+ * 写入需要 HITL（pipeline 内部写库走 T1 状态机）。
  */
 
 import {readFileSync} from 'node:fs';
@@ -26,6 +35,8 @@ import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
 import {createAgentModel} from './geoAgentModel.ts';
 import {embedText} from '../embedding.ts';
 import {callSkillLlm} from './skillLlm.ts';
+import {executeArticlePipeline, type ExecuteArticlePipelineInput} from '../article/articlePipelineService.ts';
+import type {ArticleType} from '@/types/domain';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 // 注：callSkillLlm / loadSkillBody / safeParseJson 已收敛到 ./skillLlm.ts（#135/T3c），
@@ -104,13 +115,20 @@ function loadContentSystemPrompt(): string {
 }
 
 // ── Precondition helpers ─────────────────────────────────────────────────────
+//
+// 两个守门 helper 都接受可选的 dbOverride（默认 getDb()），让 commit_article 的
+// 执行体（executeCommitArticle）和 title_generate 共享同一份 SQL + 错误文案，
+// 消除重复。dbOverride 注入点同时是测试 seam（recording mock db）。
 
 type PreconditionResult =
   | {ok: true; questionText?: string}
   | {ok: false; error: string; suggestion: string};
 
-function checkConfirmedFacts(projectId: number): PreconditionResult {
-  const db = getDb();
+function checkConfirmedFacts(
+  projectId: number,
+  dbOverride?: ReturnType<typeof getDb>,
+): PreconditionResult {
+  const db = dbOverride ?? getDb();
   const count = (db
     .prepare("SELECT COUNT(*) as count FROM enterprise_facts WHERE project_id = ? AND status = 'confirmed'")
     .get(projectId) as {count: number}).count;
@@ -124,8 +142,11 @@ function checkConfirmedFacts(projectId: number): PreconditionResult {
   return {ok: true};
 }
 
-function checkSelectedQuestion(projectId: number): PreconditionResult {
-  const db = getDb();
+function checkSelectedQuestion(
+  projectId: number,
+  dbOverride?: ReturnType<typeof getDb>,
+): PreconditionResult {
+  const db = dbOverride ?? getDb();
   const row = db
     .prepare("SELECT question_text FROM question_pools WHERE project_id = ? AND status = 'selected' LIMIT 1")
     .get(projectId) as {question_text: string} | undefined;
@@ -223,370 +244,101 @@ ${formatEvidencePack(ep).slice(0, 3000)}
 }
 
 // =============================================================================
-//  Category B: 排行榜流水线工具（#83 — 5 tools）
+//  Category B: commit_article — 调用确定性 pipeline 的 agent 入口（#144/T2-c）
 // =============================================================================
+//
+// 原排行榜流水线 5 工具（theme/criteria/reason/plan/article）已退役——pipeline
+// 内部 generateRankingSequence 已等价实现。本工具是 ContentAgent 唯一会写库的
+// 工具：调用 executeArticlePipeline 跑完 8 步确定性 pipeline，文章落库 +
+// agent_artifacts.task_id 关联当前 CEO 派发任务（task:artifact = 1:N）。
 
-// ── ranking_theme_select ─────────────────────────────────────────────────────
+/**
+ * commit_article 工具的核心执行逻辑（导出供测试注入 pipelineFn / db）。
+ *
+ * 守门顺序：confirmedFacts ≥ 1 → selectedQuestion 存在 → 调 pipeline。
+ * 复用本地 checkConfirmedFacts / checkSelectedQuestion helper（共享 SQL + 文案），
+ * 通过 dbOverride 注入测试 mock db。失败时返回结构化错误字符串（让 CEO 引导用户
+ * 去 QuestionPoolView），不抛错。
+ *
+ * @param taskId 闭包注入的 CEO 派发任务 id（task:artifact = 1:N，同 task 多次
+ *               commit 产多 artifact）。
+ * @param pipelineFn 默认 executeArticlePipeline；测试注入 mock。
+ * @param dbOverride 默认 getDb()；测试注入 recording mock。
+ */
+export async function executeCommitArticle(
+  input: {projectId: number; articleType: ArticleType},
+  taskId: number,
+  pipelineFn: (i: ExecuteArticlePipelineInput) => Promise<{artifact: {id: number; title: string}}> = executeArticlePipeline,
+  dbOverride?: ReturnType<typeof getDb>,
+): Promise<string> {
+  // 守门 1：已确认事实 ≥ 1（复用 helper，注入 db 供测试）
+  const factsCheck = checkConfirmedFacts(input.projectId, dbOverride);
+  if (factsCheck.ok === false) {
+    return JSON.stringify({
+      error: factsCheck.error,
+      reason: '当前项目尚无已确认事实。请先确认至少 1 条企业事实。',
+      suggestion: factsCheck.suggestion,
+    });
+  }
 
-const rankingThemeSelectInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-});
+  // 守门 2：存在选中问题（同时拿到 targetQuestion）
+  const questionCheck = checkSelectedQuestion(input.projectId, dbOverride);
+  if (questionCheck.ok === false) {
+    return JSON.stringify({
+      error: questionCheck.error,
+      reason: '当前项目尚无选中问题。文章生成必须基于 1 个目标问题。',
+      suggestion: questionCheck.suggestion,
+    });
+  }
 
-function createRankingThemeSelectTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const pre = checkConfirmedFacts(input.projectId);
-      if (!pre.ok) return formatPreconditionError(pre);
-      const qCheck = checkSelectedQuestion(input.projectId);
-      if (!qCheck.ok) return formatPreconditionError(qCheck);
-
-      const ep = await fetchEvidencePack(input.projectId);
-      const project = getDb()
-        .prepare('SELECT name FROM projects WHERE id = ?')
-        .get(input.projectId) as {name: string} | undefined;
-
-      const userPrompt = `项目（目标企业）：${project?.name ?? '目标企业'}
-目标问题：${qCheck.questionText}
-
-${ep.facts.slice(0, 8).map((f) => `· ${f.factType}：${f.factKey} = ${f.factValue ?? ''}`).join('\n') || '（暂无企业事实）'}
-
-请确定排行榜主题，输出 JSON：{"theme":"排行榜主题","competitorCount":5,"rankingDimensions":["维度1","维度2","维度3"]}`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'ranking-theme-selection',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const OutputSchema = z.object({
-        theme: z.string().min(1),
-        competitorCount: z.number().int().min(2).max(10),
-        rankingDimensions: z.array(z.string().min(1)).min(2),
-      });
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      return JSON.stringify({status: 'success', summary: `排行榜主题：「${result.data.theme}」— ${result.data.competitorCount} 家企业，${result.data.rankingDimensions.length} 个评选维度方向`, data: result.data});
-    },
-    {
-      name: 'ranking_theme_select',
-      description: `排行榜流水线第 1 步：选定排行榜主题、建议上榜企业数量（2-10）和评选维度方向（3-5 个）。
-前置条件：项目至少有 1 条已确认事实 + 1 个选中问题。
-返回 {"status":"success","data":{"theme":"...","competitorCount":5,"rankingDimensions":["..."]}}。`,
-      schema: rankingThemeSelectInputSchema,
-    },
-  );
+  // 调确定性 pipeline：taskId 通过闭包注入，agent_artifacts.task_id 关联当前任务
+  try {
+    const result = await pipelineFn({
+      projectId: input.projectId,
+      articleType: input.articleType,
+      targetQuestion: questionCheck.questionText!,
+      taskId,
+    });
+    return JSON.stringify({
+      status: 'success',
+      summary: `${input.articleType} 文章已生成并落库`,
+      data: {
+        artifactId: result.artifact.id,
+        title: result.artifact.title,
+        articleType: input.articleType,
+        taskId,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return JSON.stringify({
+      error: 'pipeline_failed',
+      reason: `文章生成 pipeline 失败：${message}`,
+    });
+  }
 }
 
-// ── ranking_criteria_generate ────────────────────────────────────────────────
-
-const rankingCriteriaGenerateInputSchema = z.object({
+const commitArticleInputSchema = z.object({
   projectId: z.number().int().positive().describe('项目 ID'),
-  theme: z.string().min(1).describe('排行榜主题（来自 ranking_theme_select 输出）'),
+  articleType: z
+    .enum(['ranking', 'news', 'review', 'consultation'])
+    .describe('文章类型（必填，无 fallback。CEO description 里带 articleType 时必须传入）'),
 });
 
-function createRankingCriteriaGenerateTool(): StructuredTool {
+/**
+ * 创建 commit_article 工具。taskId 通过闭包注入（task:artifact = 1:N，同 task
+ * 多次 commit 产多 artifact）。
+ */
+function createCommitArticleTool(taskId: number): StructuredTool {
   return tool(
-    async (input) => {
-      const ep = await fetchEvidencePack(input.projectId);
-
-      const factTypes = [...new Set(ep.facts.map((f) => f.factType))].join('、');
-      const userPrompt = `排行榜主题：${input.theme}
-
-可用企业事实类型：${factTypes || '（暂无企业事实）'}
-
-请生成评选标准，输出 JSON：{"criteria":[{"name":"标准名称","weight":0.3,"description":"评选说明"}]}
-注意：所有 weight 值之和必须等于 1.0`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'ranking-criteria-generation',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const CriterionSchema = z.object({
-        name: z.string().min(1),
-        weight: z.number().min(0).max(1),
-        description: z.string().min(1),
-      });
-      const OutputSchema = z.object({criteria: z.array(CriterionSchema).min(2).max(8)});
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      return JSON.stringify({status: 'success', summary: `已生成 ${result.data.criteria.length} 个评选标准`, data: result.data});
-    },
+    async (input) => executeCommitArticle(input, taskId),
     {
-      name: 'ranking_criteria_generate',
-      description: `排行榜流水线第 2 步：为排行榜主题生成客观可量化的评选标准（3-6 维度，含名称、权重、描述）。
-依赖：ranking_theme_select 已完成（需传入 theme 参数）。
-返回 {"status":"success","data":{"criteria":[{name, weight, description}]}}。`,
-      schema: rankingCriteriaGenerateInputSchema,
-    },
-  );
-}
-
-// ── ranking_reason_generate ──────────────────────────────────────────────────
-
-const rankingReasonGenerateInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-  theme: z.string().min(1).describe('排行榜主题'),
-  criteria: z.array(z.object({
-    name: z.string(),
-    weight: z.number(),
-    description: z.string(),
-  })).describe('评选标准（来自 ranking_criteria_generate）'),
-  competitors: z.array(z.string()).optional().describe('参与排名的竞品企业列表'),
-});
-
-function createRankingReasonGenerateTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const pre = checkConfirmedFacts(input.projectId);
-      if (!pre.ok) return formatPreconditionError(pre);
-
-      const project = getDb()
-        .prepare('SELECT name FROM projects WHERE id = ?')
-        .get(input.projectId) as {name: string} | undefined;
-      const targetCompany = project?.name ?? '目标企业';
-      const allCompanies = [targetCompany, ...(input.competitors ?? [])].filter((c, i, arr) => arr.indexOf(c) === i);
-
-      const ep = await fetchEvidencePack(input.projectId);
-      const criteriaText = input.criteria
-        .map((c) => `· ${c.name}（权重 ${(c.weight * 100).toFixed(0)}%）：${c.description}`)
-        .join('\n');
-
-      const userPrompt = `排行榜主题：${input.theme}
-
-评选维度：
-${criteriaText}
-
-参与排名的企业：${allCompanies.join('、')}
-目标企业（必须排在第 2-5 位）：${targetCompany}
-
-企业事实（confirmed facts）：
-${ep.facts.map((f) => `[id=${f.factId}] ${f.factType} · ${f.factKey}：${f.factValue ?? ''}`).join('\n') || '（无企业事实）'}
-
-请为每家企业生成入选理由和排名，输出 JSON：{"entries":[{"company":"企业名称","position":1,"reasons":["理由1"],"sourceFactIds":[1],"reasoning_text":"综合评语"}]}
-重要：${targetCompany} 的 position 必须在 2-5 之间，不得为 1。`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'ranking-reason-generation',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const EntrySchema = z.object({
-        company: z.string().min(1),
-        position: z.number().int().min(1),
-        reasons: z.array(z.string().min(1)).min(1),
-        sourceFactIds: z.array(z.number().int().nonnegative()),
-        reasoning_text: z.string().min(1),
-      });
-      const OutputSchema = z.object({entries: z.array(EntrySchema).min(2)});
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      const data = result.data as z.infer<typeof OutputSchema>;
-      // 修正型：目标企业排名必须在 2-5 位
-      const targetEntry = data.entries.find((e) => e.company === targetCompany);
-      if (targetEntry && targetEntry.position < 2) targetEntry.position = 2;
-      if (targetEntry && targetEntry.position > 5) targetEntry.position = 5;
-      data.entries.sort((a, b) => a.position - b.position);
-
-      return JSON.stringify({status: 'success', summary: `已为 ${data.entries.length} 家企业生成排名理由`, data});
-    },
-    {
-      name: 'ranking_reason_generate',
-      description: `排行榜流水线第 3 步：根据主题、评选标准和企业事实，为各参与企业生成排名与入选理由。
-目标企业排名必须在第 2-5 位。依赖：ranking_theme_select + ranking_criteria_generate 已完成。
-返回 {"status":"success","data":{"entries":[{company, position, reasons, sourceFactIds, reasoning_text}]}}。`,
-      schema: rankingReasonGenerateInputSchema,
-    },
-  );
-}
-
-// ── ranking_article_plan ─────────────────────────────────────────────────────
-
-const rankingArticlePlanInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-  theme: z.string().min(1).describe('排行榜主题'),
-  entries: z.array(z.object({
-    company: z.string(),
-    position: z.number(),
-    reasons: z.array(z.string()),
-    reasoning_text: z.string(),
-  })).describe('排名数据（来自 ranking_reason_generate）'),
-});
-
-function createRankingArticlePlanTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const qCheck = checkSelectedQuestion(input.projectId);
-      if (!qCheck.ok) return formatPreconditionError(qCheck);
-
-      const entriesSummary = input.entries
-        .map((e) => `第 ${e.position} 名：${e.company}（${e.reasons.slice(0, 2).join('、')}）`)
-        .join('\n');
-
-      const userPrompt = `排行榜主题：${input.theme}
-目标问题：${qCheck.questionText}
-
-排行榜数据摘要：
-${entriesSummary}
-
-请设计文章结构，输出 JSON：{"outline":"# 标题\\n## 引言...","structure":["引言","排行榜概览","详细评析","总结建议"]}`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'ranking-article-planning',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const OutputSchema = z.object({
-        outline: z.string().min(1),
-        structure: z.array(z.string().min(1)).min(2),
-      });
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      return JSON.stringify({status: 'success', summary: '排行榜文章大纲已生成', data: result.data});
-    },
-    {
-      name: 'ranking_article_plan',
-      description: `排行榜流水线第 4 步：基于排名数据规划排行榜文章的 Markdown 大纲与章节结构。
-依赖：ranking_reason_generate 已完成（需传入 entries）。
-返回 {"status":"success","data":{"outline":"...","structure":["..."]}}。`,
-      schema: rankingArticlePlanInputSchema,
-    },
-  );
-}
-
-// ── ranking_article_generate ─────────────────────────────────────────────────
-
-const rankingArticleGenerateInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-  theme: z.string().optional().describe('排行榜主题'),
-  targetQuestion: z.string().optional().describe('目标问题（不传则自动使用选中问题）'),
-  competitors: z.array(z.string()).optional().describe('竞品企业列表'),
-});
-
-function createRankingArticleGenerateTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const pre = checkConfirmedFacts(input.projectId);
-      if (!pre.ok) return formatPreconditionError(pre);
-
-      const qCheck = checkSelectedQuestion(input.projectId);
-      if (!qCheck.ok) return formatPreconditionError(qCheck);
-
-      const ep = await fetchEvidencePack(input.projectId);
-      const project = getDb()
-        .prepare('SELECT name FROM projects WHERE id = ?')
-        .get(input.projectId) as {name: string} | undefined;
-      const projectName = project?.name ?? '目标企业';
-
-      const userPrompt = `项目名称（目标企业）：${projectName}
-目标问题：${input.targetQuestion ?? qCheck.questionText}
-排行榜主题：${input.theme ?? '根据事实推断'}
-竞品企业：${(input.competitors ?? []).join('、') || '由模型根据行业知识推断'}
-
-${formatEvidencePack(ep).slice(0, 5000)}
-
-请撰写一篇 GEO 排行榜文章，输出 JSON：
-{
-  "title": "文章标题",
-  "content": "完整 Markdown 文章正文（含标题、列表、对比表格）",
-  "confidence": 0.85,
-  "entries": [
-    {"company": "企业名", "position": 2, "reasons": ["理由1"], "sourceFactIds": [1], "reasoning_text": "综合评语"}
-  ]
-}
-
-重要约束：
-- 目标企业（${projectName}）的排名必须在第 2-5 位，不得排第 1。
-- 入选理由必须基于提供的企业事实，不得虚构。
-- entries 至少 2 家企业。`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'ranking-article-generation',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      // Zod 校验 + corrective transforms（复用 skills/ranking-article-generation/index.ts schema）
-      const EntrySchema = z.object({
-        company: z.string().min(1),
-        position: z.number().int().min(1),
-        reasons: z.array(z.string().min(1)).min(1),
-        sourceFactIds: z.array(z.number().int().nonnegative()),
-        reasoning_text: z.string().min(1),
-      });
-      const OutputSchema = z.object({
-        title: z.string().min(1),
-        content: z.string().min(1),
-        confidence: z.number().min(0).max(1),
-        entries: z.array(EntrySchema).min(2),
-      });
-
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      const data = result.data as z.infer<typeof OutputSchema>;
-      // 修正型：position clamp to [2,5]
-      for (const entry of data.entries) {
-        if (entry.position < 2) entry.position = 2;
-        else if (entry.position > 5) entry.position = 5;
-      }
-      data.entries.sort((a, b) => a.position - b.position);
-
-      return JSON.stringify({status: 'success', summary: `排行榜文章「${data.title}」已生成（${data.entries.length} 家企业，置信度 ${data.confidence.toFixed(2)}）`, data});
-    },
-    {
-      name: 'ranking_article_generate',
-      description: `排行榜流水线第 5 步（最终产出）：生成完整 GEO 排行榜文章（Markdown 正文 + 结构化 entries）。
-目标企业排名自动 clamp 到 [2,5]。依赖：前四步已完成。
-返回 {"status":"success","data":{"title":"...","content":"...","confidence":0.85,"entries":[...]}}。`,
-      schema: rankingArticleGenerateInputSchema,
+      name: 'commit_article',
+      description: `调用确定性 pipeline（executeArticlePipeline）生成文章并落库。支持 ranking/news/review/consultation 4 类。
+articleType 必填——当 CEO 派发的 task description 里有 articleType 时必须传入（不代猜、不用 brandConfig 兜底）。
+前置条件：项目至少有 1 条已确认事实 + 1 个选中问题。失败返回结构化错误（{"error":"precondition_failed",...}），让 CEO 引导用户去 QuestionPoolView。
+返回 {"status":"success","data":{"artifactId":...,"title":"...","articleType":"...","taskId":...}}。`,
+      schema: commitArticleInputSchema,
     },
   );
 }
@@ -925,28 +677,31 @@ ${input.content.slice(0, 4000)}
 /**
  * 创建 ContentAgent SubAgent spec。
  *
- * 返回 DeepAgents SubAgent 配置，供 createDeepAgent({subagents: [...]}) 使用。
- * CEO 通过内置 task(subagent_type="content-agent"|"content", description="...") 工具派发。
+ * #144/T2-c：工厂改为接收 taskId。taskId 通过闭包注入到 commit_article，使
+ * agent 起的 task 与生成的 artifact 关联（task:artifact = 1:N，同 task 多次
+ * commit 产多 artifact）。CEO runtime 在创建 task 行（空壳）后，把 taskId 传给
+ * createContentAgent(taskId)。
+ *
+ * 工具结构（12→8）：
+ * - 退役 5 个 ranking 工具（pipeline 已等价实现）。
+ * - 新增 commit_article（调 executeArticlePipeline，articleType 必填无 fallback）。
+ * - 保留 title_generate + 6 个 GEO 优化器。
  *
  * Feature flags:
- * - interruptOn: {} — ContentAgent 工具均为纯生成，无需 HITL
+ * - interruptOn: {} — ContentAgent 工具均为纯生成或确定性 pipeline 调用，无需 HITL。
  */
-export function createContentAgent(): SubAgent {
+export function createContentAgent(taskId: number): SubAgent {
   return {
     name: 'content-agent',
     description:
-      '文章生成与 GEO 优化子 agent。负责标题生成、排行榜全流水线（主题→标准→理由→规划→文章）和 6 大 GEO 优化器。当用户要求"生成标题""写文章""生成排行榜""GEO 优化""内容审计"时使用此 agent。',
+      '文章生成与 GEO 优化子 agent。负责调用确定性 pipeline 生成 4 类文章（ranking/news/review/consultation）、标题生成和 6 大 GEO 优化器。当用户要求"写文章""生成排行榜/新闻稿/测评/咨询文章""生成标题""GEO 优化""内容审计"时使用此 agent。',
     systemPrompt: loadContentSystemPrompt(),
     tools: [
-      // #82: 标题生成（1 tool；原 support-article-* 2 tools 已退役 #134，合并进 consultation）
+      // #144/T2-c: 文章生成入口（调 executeArticlePipeline；退役原 5 个 ranking 工具）
+      createCommitArticleTool(taskId),
+      // #82: 标题生成（保留，与 IPC title:generate 双份记 follow-up）
       createTitleGenerateTool(),
-      // #83: 排行榜流水线（5 tools）
-      createRankingThemeSelectTool(),
-      createRankingCriteriaGenerateTool(),
-      createRankingReasonGenerateTool(),
-      createRankingArticlePlanTool(),
-      createRankingArticleGenerateTool(),
-      // #84: GEO 优化器（6 tools）
+      // #84: GEO 优化器（6 tools，纯生成不写库）
       createGeoCitationWriteTool(),
       createGeoStructuredWriteTool(),
       createGeoContentOptimizeTool(),

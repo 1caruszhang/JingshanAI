@@ -24,12 +24,18 @@
  * runtime by the #62 cutover. Precondition gating is folded into
  * `resolveWithPolicy`, which reuses `allowedActionPolicy.blockHookForRoute`
  * so every route is gated by the Skill-level precondition policy.
+ *
+ * #144/T2-c: 文章生成 route（ranking/news/review/consultation）携带 articleType
+ * 字段，透传到 RouteResult.skill.articleType。CEO 拿到后通过 task 工具 description
+ * 指导 ContentAgent 调 commit_article({projectId, articleType})。类型不明时不携带，
+ * CEO 反问用户（不代猜、不用 brandConfig 兜底）。
  */
 
 import {chat} from '../llmService.ts';
 import {blockHookForRoute} from './allowedActionPolicy.ts';
 import {loadPrompt} from '../../prompts/loader.ts';
 import {SKILL_ROUTES, type SkillRoute, type RouteKind, getRouteBySkillDir} from './skillRoutes.ts';
+import type {ArticleType} from '@/types/domain';
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
@@ -51,6 +57,12 @@ export type RouteResult =
       confidence: number;
       kind: RouteKind;
       migrated: boolean;
+      /**
+       * #144/T2-c: 仅 4 类文章生成 route（ranking/news/review/consultation）返回。
+       * CEO 拿到后通过 task 工具 description 派发到 ContentAgent，ContentAgent 调
+       * commit_article({projectId, articleType})。其余 skill route 不返回此字段。
+       */
+      articleType?: ArticleType;
     }
   | {type: 'blocked'; skillName: string; reason: string}
   | {type: 'clarify'; candidates: RouteCandidate[]}
@@ -233,6 +245,9 @@ function resolveWithPolicy(
     confidence: Math.min(0.99, confidence),
     kind: routeRow.kind,
     migrated: routeRow.migrated,
+    // #144/T2-c: 仅文章 route 带 articleType（4 类文章生成），其余 route 此字段为
+    // undefined，RouteResult 不携带——下游 CEO/ContentAgent 据此判断是否走 commit_article。
+    ...(routeRow.articleType !== undefined ? {articleType: routeRow.articleType} : {}),
   };
 }
 

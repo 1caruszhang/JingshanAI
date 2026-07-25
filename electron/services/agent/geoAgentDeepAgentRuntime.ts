@@ -56,6 +56,7 @@ import {createKnowledgeAgent} from './knowledgeAgent.ts';
 import {createFactAgent} from './factAgent.ts';
 import {createContentAgent} from './contentAgent.ts';
 import {createReviewAgent} from './reviewAgent.ts';
+import {buildPendingTasksPreamble} from './pendingTasksContext.ts';
 import {createCeoEventMiddleware} from './ceoEventMiddleware.ts';
 import {separateThinkingFromReply, extractTextContent, extractReasoningContent} from './replyFilter.ts';
 import {buildHumanContent} from './multipartMessage.ts';
@@ -100,6 +101,11 @@ function loadCeoSystemPrompt(): string {
   const body = stripFrontmatter(raw);
   return `${soulAndRule}\n\n${body}`;
 }
+
+/**
+ * #144/T2-c：只读扫项目的未完成 task，注入 CEO context。实现在 ./pendingTasksContext.ts
+ * （独立模块便于单测；本文件顶层 import 了 electron/deepagents，测试不便加载）。
+ */
 
 /**
  * CEO DeepAgent 入口（#75 底座 + #76 真实模型 + #77 SqliteSaver + #78 SubAgents + #79 HITL）。
@@ -180,10 +186,13 @@ export async function runDeepAgentTask(
     }
 
     // 5. 子 agent 列表（#78+ #80+ #82+ #83+ #84+ #85 逐步接入）
+    //    #144/T2-c：subagents 组装移到 runDeepAgentTask 函数体内（taskId 已知后），
+    //    ContentAgent 工厂接收 taskId，commit_article 工具通过闭包拿到 taskId，
+    //    使 agent 起的 task 与生成的 artifact 关联（task:artifact = 1:N）。
     const subagents = [
       createKnowledgeAgent(),
       createFactAgent(),
-      createContentAgent(),
+      createContentAgent(taskId),
       createReviewAgent(),
       // 后续：PublishAgent、GeneralPurposeAgent
     ];
@@ -227,7 +236,10 @@ export async function runDeepAgentTask(
     const historyPrefix = history.length > 0
       ? `<conversation_history>\n${history.map((m) => `${m.role}: ${m.content}`).join('\n')}\n</conversation_history>\n\n`
       : '';
-    const preambleText = memoryPreamble + historyPrefix;
+    // #144/T2-c：只读扫项目未完成 task 注入 CEO context（让 agent "知道"有未完成任务，
+    // 不自动恢复——恢复归 T4）。preamble 永远在 historyPrefix 之前（最高优先级上下文）。
+    const pendingTasksPreamble = buildPendingTasksPreamble(options.projectId, db);
+    const preambleText = pendingTasksPreamble + memoryPreamble + historyPrefix;
 
     // #91 fix: buildHumanContent 有文件时返回 content block 数组（含图片 image_url），
     // 无文件时返回纯字符串。必须区分处理——不能对数组用 + 拼接，

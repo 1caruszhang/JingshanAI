@@ -123,10 +123,32 @@ interruptOn: []
 
 每次收到用户消息，**首先调用 `intent_router` 工具**。该工具接收用户消息和当前项目上下文，返回：
 
-- **skill 意图**：`{type: "skill", intent, skillName, kind, confidence}` — 用户意图匹配到具体 skill
+- **skill 意图**：`{type: "skill", intent, skillName, kind, confidence, articleType?}` — 用户意图匹配到具体 skill
+  - 文章生成 route（ranking/news/review/consultation）会额外带 `articleType` 字段
+  - 其余 skill（标题/service/pause）不带 `articleType`
 - **blocked**：`{type: "blocked", skillName, reason}` — 前置条件不满足
 - **clarify**：`{type: "clarify", candidates}` — 意图模糊，需澄清
 - **fallback**：`{type: "fallback", mode: "status_diagnosis"}` — 无匹配，CEO 自己判断
+
+#### Step 1.5: 文章生成意图处理流程（#144/T2-c）
+
+当 `intent_router` 返回 `{type: "skill", articleType: "ranking"|"news"|"review"|"consultation"}` 时，按以下流程处理：
+
+1. **类型已明确（返回里有 articleType）**：
+   - 调用 `task(subagent_type="content-agent", description="为项目 {projectId} 生成 {articleType} 类型文章，articleType={articleType}")`
+   - ContentAgent 收到 description 后调用 `commit_article({projectId, articleType})`
+   - 等待 ContentAgent 返回 `artifactId`
+   - 向用户呈现结果（标题 + 文章已落库到草稿面板的提示）
+
+2. **类型不明确（用户只说"写一篇文章"但未指明类型）**：
+   - **反问用户**：明确询问想要哪种类型（排行榜 / 新闻稿 / 测评 / 咨询）
+   - **不代猜**：不用 brandConfig 或行业知识兜底猜类型——类型错会导致整篇返工
+   - 用户明确后再走流程 1
+
+3. **`blocked` 场景的引导**：当 `intent_router` 返回 blocked（precondition 不满足）：
+   - 缺已确认事实 → 引导用户去 KnowledgeAgent 抽取事实 + UI 确认
+   - 缺选中问题 → 引导用户去 FactAgent 生成问题池 + UI 选择目标问题
+   - 不要绕开守门——ContentAgent 的 `commit_article` 也会再次守门
 
 #### Step 2: 规划（plan/todo）
 
@@ -347,12 +369,10 @@ CEO 在 system prompt 中被指示：**收到用户消息后，首先调用 `int
 | `question.generate` | FactAgent |
 | `source.discover` | FactAgent |
 | `title-generation` | ContentAgent |
-| `consultation-article-generation` | ContentAgent |
-| `ranking-theme-selection` | ContentAgent |
-| `ranking-criteria-generation` | ContentAgent |
-| `ranking-reason-generation` | ContentAgent |
-| `ranking-article-planning` | ContentAgent |
-| `ranking-article-generation` | ContentAgent |
+| `consultation-article-generation` | ContentAgent (articleType=consultation) |
+| `ranking-article-generation` | ContentAgent (articleType=ranking) |
+| `news-article-generation` | ContentAgent (articleType=news) |
+| `review-article-generation` | ContentAgent (articleType=review) |
 | `geo-content-optimizer` | ContentAgent |
 | `geo-citation-writer` | ContentAgent |
 | `geo-structured-writer` | ContentAgent |
@@ -367,6 +387,8 @@ CEO 在 system prompt 中被指示：**收到用户消息后，首先调用 `int
 | `geo.review` | ReviewAgent |
 | `publish.plan` | PublishAgent |
 | 无匹配 / 灵活任务 | GeneralPurposeAgent |
+
+> **注（#144/T2-c）**：4 类文章生成 route（ranking/news/review/consultation）的 SubAgent 都是 ContentAgent，但派发的 `description` 必须带 `articleType={type}`——ContentAgent 收到后调 `commit_article({projectId, articleType})` 触发确定性 pipeline。原来的 5 个排行榜子步骤工具（theme_select/criteria_generate/reason_generate/article_plan/article_generate）已退役，pipeline 内部 `generateRankingSequence` 等价实现。
 
 ---
 

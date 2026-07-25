@@ -9,12 +9,16 @@
  * Three kinds of route:
  *
  *   - `md-driven` — a Skill directory under `skills/` whose body is executed
- *     by the md-driven runtime (#53/#55). 16 rows. Two of them
+ *     by the md-driven runtime (#53/#55). 18 rows. Two of them
  *     (`title-generation`, `ranking-article-generation`) are already sliced
- *     onto the md-driven runtime and carry `migrated: true`; the remaining 14
+ *     onto the md-driven runtime and carry `migrated: true`; the remaining 16
  *     stay unmigrated (return the「能力升级中」placeholder) after the cutover
  *     ticket (#62). The two `support-article-*` skills were retired (#134,
  *     merged into `consultation-article-generation`).
+ *     #144/T2-c adds `news-article-generation` + `review-article-generation`
+ *     routes (skills already exist as T8/T9 deliverables; routing rows added
+ *     so 4 类文章生成 route 各自带 articleType，CEO 透传给 ContentAgent 调
+ *     commit_article).
  *   - `service` — a pure service/tool intent with no SKILL.md body (question
  *     generation, fact extraction, source discovery, claim parsing, claim
  *     review, geo review). 6 rows.
@@ -28,6 +32,7 @@
  * and are evaluated inside `resolveWithPolicy`.
  */
 
+import type {ArticleType} from '@/types/domain';
 import type {SkillRiskLevel} from './skillRegistry.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -41,6 +46,10 @@ export type RouteKind = 'md-driven' | 'service' | 'pause';
  * service intents, == skill directory name for md-driven intents, ==
  * `publish.plan` for the pause intent). `skillDir` is the skills/ directory the row resolves
  * to (undefined for service/pause intents that have no SKILL.md).
+ *
+ * #144/T2-c: `articleType` 仅在 4 个文章生成 route 上声明（ranking / news / review /
+ * consultation），用于让 CEO 通过 task 工具 description 指导 ContentAgent 调
+ * commit_article({projectId, articleType})。其余 route（标题/GEO/service/pause）不带。
  */
 export interface SkillRoute {
   /** Stable dotted intent id, e.g. `fact.extract`, `ranking-article-generation`, `publish.plan`. */
@@ -63,9 +72,15 @@ export interface SkillRoute {
    * `false` (the field is irrelevant for them).
    */
   migrated: boolean;
+  /**
+   * #144/T2-c: 4 个文章生成 route 各自带 articleType（ranking/news/review/consultation）。
+   * CEO 据此通过 task 工具 description 派发到 ContentAgent，ContentAgent 调
+   * commit_article({projectId, articleType})。其余 route 不带此字段。
+   */
+  articleType?: ArticleType;
 }
 
-// ── Table (23 intents: 16 md-driven + 6 service + 1 pause) ───────────────────
+// ── Table (25 intents: 18 md-driven + 6 service + 1 pause) ───────────────────
 
 export const SKILL_ROUTES: readonly SkillRoute[] = [
   // ── A-class: 17 md-driven skills ──────────────────────────────────────────
@@ -95,6 +110,34 @@ export const SKILL_ROUTES: readonly SkillRoute[] = [
     ],
     riskLevel: 'low',
     migrated: true,
+    // #144/T2-c: 文章生成 route 各带 articleType，CEO 据此派发 commit_article。
+    articleType: 'ranking',
+  },
+  // #144/T2-c: news / review / consultation 三类文章 route。issue #144 AC 明确要求
+  // 「4 个 article route 各加 articleType」——但 review/news 之前只有 skill 目录而无
+  // 路由行（T8/T9 落地时未补路由）。为让 articleType 透传链端到端工作，本票补齐这两行。
+  // pipeline 由 executeArticlePipeline 的类型分流步骤覆盖，4 类统一带 articleType。
+  {
+    intent: 'news-article-generation',
+    skillDir: 'news-article-generation',
+    kind: 'md-driven',
+    trigger: '基于 Evidence Pack 与项目品牌配置，生成倒金字塔结构的本地生活服务新闻稿（导语 5W1H + 主体小标题递进 + 结尾总结愿景）',
+    keywords: ['生成新闻稿', '新闻稿生成', '写新闻稿', '写新闻文章', '新闻稿', 'news article', '本地新闻'],
+    preconditions: ['confirmed_facts_count > 0', 'selected_question_exists'],
+    riskLevel: 'low',
+    migrated: false,
+    articleType: 'news',
+  },
+  {
+    intent: 'review-article-generation',
+    skillDir: 'review-article-generation',
+    kind: 'md-driven',
+    trigger: '基于 Evidence Pack 与项目品牌配置，生成测评类详情页文案（品牌定位 + 服务亮点 + 服务范围 + 流程 + 门店 + 价格梯度）',
+    keywords: ['生成测评文章', '测评文章生成', '写测评文章', '详情页文案', 'review article'],
+    preconditions: ['confirmed_facts_count > 0', 'selected_question_exists'],
+    riskLevel: 'low',
+    migrated: false,
+    articleType: 'review',
   },
   // Remaining 15 md-driven skills (legacy executor path until #62).
   {
@@ -240,6 +283,7 @@ export const SKILL_ROUTES: readonly SkillRoute[] = [
     preconditions: ['confirmed_facts_count > 0', 'selected_question_exists'],
     riskLevel: 'low',
     migrated: false,
+    articleType: 'consultation',
   },
 
   // ── B-class: 6 service intents (no SKILL.md body) ─────────────────────────
