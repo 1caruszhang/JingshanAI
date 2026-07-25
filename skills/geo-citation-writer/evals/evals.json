@@ -4,20 +4,77 @@
     {
       "id": 1,
       "name": "write-definition-article",
-      "prompt": "Write a definition article about 'Retrieval-Augmented Generation' for AI citations.",
-      "expected_output": "Complete 'What is RAG?' article with definition, characteristics, how it works, comparison, examples, and FAQ section."
+      "prompt": "Write a definition article about '检索增强生成' for AI citations.",
+      "format": "definition",
+      "topic": "检索增强生成",
+      "expected_output": "Complete '什么是检索增强生成' article with definition, characteristics, how it works, comparison, examples, and FAQ section.",
+      "assertions": [
+        {"type": "contains", "value": "检索增强生成"},
+        {"type": "regex", "value": "关键特征", "desc": "must have Key Characteristics section"},
+        {"type": "regex", "value": "工作机制", "desc": "must have How It Works section"},
+        {"type": "regex", "value": "常见问题", "desc": "must have FAQ section"},
+        {"type": "regex", "value": "Article \\+ FAQPage", "desc": "must recommend Article + FAQPage schema"}
+      ]
     },
     {
       "id": 2,
       "name": "write-faq-page",
-      "prompt": "Create an FAQ page about project management software for our website.",
-      "expected_output": "Structured FAQ page with general questions, getting started, and troubleshooting sections with complete standalone answers."
+      "prompt": "Create an FAQ page about 项目管理软件 for our website.",
+      "format": "faq",
+      "topic": "项目管理软件",
+      "expected_output": "Structured FAQ page with general questions, sub-topic questions, and troubleshooting sections with complete standalone answers.",
+      "assertions": [
+        {"type": "contains", "value": "项目管理软件"},
+        {"type": "regex", "value": "通用问题", "desc": "must have General Questions section"},
+        {"type": "regex", "value": "故障排查", "desc": "must have Troubleshooting section"},
+        {"type": "regex", "value": "FAQPage", "desc": "must recommend FAQPage schema"},
+        {"type": "minH2Count", "value": 3, "desc": "at least 3 H2 sections"}
+      ]
     },
     {
       "id": 3,
       "name": "write-comparison-guide",
-      "prompt": "Write a comparison guide: Notion vs Asana for AI search.",
-      "expected_output": "Comparison guide with quick answer, side-by-side table, detailed analysis, strengths/weaknesses, and recommendation based on use case."
+      "prompt": "Write a comparison guide: 倒排索引 vs 向量检索 for AI search.",
+      "format": "comparison",
+      "topic": "倒排索引 vs 向量检索",
+      "expected_output": "Comparison guide with quick answer, side-by-side table, detailed analysis, strengths/weaknesses, and recommendation based on use case.",
+      "assertions": [
+        {"type": "contains", "value": "倒排索引 vs 向量检索"},
+        {"type": "regex", "value": "快速答案", "desc": "must have Quick Answer section"},
+        {"type": "regex", "value": "并排对比", "desc": "must have side-by-side comparison table"},
+        {"type": "regex", "value": "该选哪个", "desc": "must have 'which to choose' section"},
+        {"type": "hasMarkdownTable", "desc": "must contain a markdown comparison table"}
+      ]
+    },
+    {
+      "id": 4,
+      "name": "write-howto-guide",
+      "prompt": "Write a how-to guide about 部署 RAG 服务.",
+      "format": "howto",
+      "topic": "部署 RAG 服务",
+      "expected_output": "Step-by-step guide with prerequisites, numbered steps with expected results, common mistakes, and FAQ.",
+      "assertions": [
+        {"type": "contains", "value": "部署 RAG 服务"},
+        {"type": "regex", "value": "前置条件", "desc": "must list prerequisites"},
+        {"type": "regex", "value": "预期结果", "desc": "steps must have expected results"},
+        {"type": "regex", "value": "常见错误", "desc": "must have common mistakes section"},
+        {"type": "regex", "value": "HowTo \\+ FAQPage", "desc": "must recommend HowTo + FAQPage schema"}
+      ]
+    },
+    {
+      "id": 5,
+      "name": "write-statistics-roundup",
+      "prompt": "Write a statistics roundup about 向量数据库市场.",
+      "format": "statistics",
+      "topic": "向量数据库市场",
+      "expected_output": "Statistics roundup with key finding, categorized stats with sources/years, methodology, and key takeaways.",
+      "assertions": [
+        {"type": "contains", "value": "向量数据库市场"},
+        {"type": "regex", "value": "核心发现", "desc": "must lead with key finding"},
+        {"type": "regex", "value": "方法论", "desc": "must have methodology section"},
+        {"type": "regex", "value": "关键结论", "desc": "must have key takeaways"},
+        {"type": "regex", "value": "—— \\[来源", "desc": "stats must have source placeholders"}
+      ]
     }
   ]
 }

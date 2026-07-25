@@ -9,11 +9,12 @@
  * Three kinds of route:
  *
  *   - `md-driven` — a Skill directory under `skills/` whose body is executed
- *     by the md-driven runtime (#53/#55). 17 rows. Two of them
+ *     by the md-driven runtime (#53/#55). 16 rows. Two of them
  *     (`title-generation`, `ranking-article-generation`) are already sliced
- *     onto the md-driven runtime and carry `migrated: true`; the remaining 15
+ *     onto the md-driven runtime and carry `migrated: true`; the remaining 14
  *     stay unmigrated (return the「能力升级中」placeholder) after the cutover
- *     ticket (#62).
+ *     ticket (#62). The two `support-article-*` skills were retired (#134,
+ *     merged into `consultation-article-generation`).
  *   - `service` — a pure service/tool intent with no SKILL.md body (question
  *     generation, fact extraction, source discovery, claim parsing, claim
  *     review, geo review). 6 rows.
@@ -64,7 +65,7 @@ export interface SkillRoute {
   migrated: boolean;
 }
 
-// ── Table (24 intents: 17 md-driven + 6 service + 1 pause) ───────────────────
+// ── Table (23 intents: 16 md-driven + 6 service + 1 pause) ───────────────────
 
 export const SKILL_ROUTES: readonly SkillRoute[] = [
   // ── A-class: 17 md-driven skills ──────────────────────────────────────────
@@ -231,25 +232,11 @@ export const SKILL_ROUTES: readonly SkillRoute[] = [
     migrated: false,
   },
   {
-    intent: 'support-article-generation',
-    skillDir: 'support-article-generation',
+    intent: 'consultation-article-generation',
+    skillDir: 'consultation-article-generation',
     kind: 'md-driven',
-    trigger: '基于企业已确认事实与 Evidence Pack，生成面向 GEO 的支持类文章（企业简介、案例、问答）',
-    keywords: ['支持类文章生成', '生成支持类文章', 'support article', '企业简介文章', '案例文章'],
-    preconditions: [
-      'confirmed_facts_count > 0',
-      'selected_question_exists',
-      'article_outline_available',
-    ],
-    riskLevel: 'low',
-    migrated: false,
-  },
-  {
-    intent: 'support-article-planning',
-    skillDir: 'support-article-planning',
-    kind: 'md-driven',
-    trigger: '在生成支持类文章前，分析企业事实与目标问题，制定文章大纲、核心要点和建议字数',
-    keywords: ['支持类文章大纲', '支持文章规划', 'support article plan', '文章大纲制定'],
+    trigger: '基于行业痛点、避坑要点与品牌价值，生成咨询类 GEO 文章（痛点→避坑→价值→清单结构，80% 干货 + 20% 品牌露出）',
+    keywords: ['咨询类文章', '生成咨询文章', '痛点避坑文章', '咨询文章', 'consultation article'],
     preconditions: ['confirmed_facts_count > 0', 'selected_question_exists'],
     riskLevel: 'low',
     migrated: false,

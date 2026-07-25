@@ -53,8 +53,7 @@ try {
 // ── Per-skill assertions ──────────────────────────────────────────────────────
 
 const EXPECTED_SKILLS = [
-  'support-article-generation',
-  'support-article-planning',
+  'consultation-article-generation',
   'ranking-article-generation',
   'ranking-article-planning',
   'ranking-criteria-generation',

@@ -82,6 +82,19 @@ export interface Project {
 // #131/T3b: 文章类型 — 4 类文章 pipeline 的分流枚举
 export type ArticleType = 'ranking' | 'news' | 'review' | 'consultation';
 
+// #135/T3c: 文章状态机双列（T1 设计）。前后端共享的权威类型。
+// 生成态（agent_artifacts.status）+ 审核态（agent_artifacts.review_status）。
+// transitionArticle（articleWorkflowService）是状态机唯一入口，校验合法转换图。
+export type ArticleGenStatus = 'generating' | 'draft' | 'failed';
+export type ReviewStatus =
+  | 'pending'
+  | 'claim_reviewed'
+  | 'claim_rejected'
+  | 'geo_reviewed'
+  | 'geo_rejected'
+  | 'approved'
+  | 'rejected';
+
 // #131/T3b: 项目级品牌配置 — pipeline 第 2 步"品牌配置"注入数据
 // 每个项目一份；generate 时由 assembleBrandConfig(projectId) 装配后注入到 SKILL.md user message。
 export interface BrandConfig {
@@ -432,6 +445,12 @@ export interface AgentArtifact {
   content: string | null;
   metadata_json: string | null;
   status: string;
+  /**
+   * 审核态（T1 双列状态机）。新列，DB DEFAULT 'pending'。
+   * 注：保留 string 而非 ReviewStatus union，因 agent_artifacts 还承载非文章 artifact
+   * （agent_response/completed 遗留），其 review_status 无意义；文章链路用 transitionArticle。
+   */
+  review_status: string;
   created_at: string;
   updated_at: string;
 }

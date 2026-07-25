@@ -1,0 +1,65 @@
+{
+  "skill_name": "news-article-generation",
+  "evals": [
+    {
+      "id": 1,
+      "name": "write-service-upgrade-news",
+      "prompt": "为东弘锁业写一篇关于锦江区便民开锁服务升级的新闻稿骨架。",
+      "region": "锦江区",
+      "industry": "开锁",
+      "brandName": "东弘锁业",
+      "eventSummary": "便民开锁服务升级",
+      "expected_output": "倒金字塔新闻稿骨架：导语含 5W1H、主体 2-3 小标题递进、结尾总结愿景、数据来源占位、合规占位。",
+      "assertions": [
+        {"type": "contains", "value": "锦江区"},
+        {"type": "contains", "value": "开锁"},
+        {"type": "contains", "value": "东弘锁业"},
+        {"type": "contains", "value": "便民开锁服务升级"},
+        {"type": "regex", "value": "\\[时间[:：\\]]", "desc": "导语须含时间要素占位"},
+        {"type": "regex", "value": "\\[地点[:：\\]]", "desc": "导语须含地点要素占位"},
+        {"type": "regex", "value": "\\[人物[:：\\]]", "desc": "导语须含人物要素占位"},
+        {"type": "regex", "value": "\\[事件[:：\\]]", "desc": "导语须含事件要素占位"},
+        {"type": "minH2Count", "value": 4, "desc": "至少 4 个 H2（导语/主体/3 个小标题/结尾合计）"},
+        {"type": "regex", "value": "数据来源|来源标注|物业协会|派出所|企业(服务)?记录", "desc": "须含数据来源标注占位"},
+        {"type": "regex", "value": "凭.*证件.*开锁|凭证件开锁", "desc": "须含开锁行业规范占位"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "write-community-activity-news",
+      "prompt": "为东弘锁业写一篇关于锦江区便民开锁服务进社区活动的新闻稿骨架。",
+      "region": "锦江区",
+      "industry": "开锁",
+      "brandName": "东弘锁业",
+      "eventSummary": "便民开锁服务进社区活动",
+      "expected_output": "便民活动类新闻稿骨架，结构与 service-upgrade 一致，事件要素替换为社区活动。",
+      "assertions": [
+        {"type": "contains", "value": "便民开锁服务进社区活动"},
+        {"type": "regex", "value": "导语", "desc": "须有导语段"},
+        {"type": "regex", "value": "主体", "desc": "须有主体段"},
+        {"type": "regex", "value": "结尾", "desc": "须有结尾段"},
+        {"type": "minH2Count", "value": 4, "desc": "H2 ≥4"},
+        {"type": "regex", "value": "数据来源|来源标注|物业协会|派出所|企业(服务)?记录", "desc": "数据来源占位"},
+        {"type": "regex", "value": "最快|最好|唯一|100%|万能开锁", "desc": "禁用词清单须列在合规提示中"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "write-safety-warning-news",
+      "prompt": "为东弘锁业写一篇关于锦江区智能锁安全隐患排查的新闻稿骨架。",
+      "region": "锦江区",
+      "industry": "开锁",
+      "brandName": "东弘锁业",
+      "eventSummary": "智能锁安全隐患专项排查",
+      "expected_output": "安全预警类新闻稿骨架，倒金字塔结构完整，含数据来源与合规占位。",
+      "assertions": [
+        {"type": "contains", "value": "智能锁安全隐患专项排查"},
+        {"type": "regex", "value": "\\[原因[:：\\]]", "desc": "须含原因要素占位"},
+        {"type": "regex", "value": "\\[结果[:：\\]]", "desc": "须含结果要素占位"},
+        {"type": "minH2Count", "value": 4, "desc": "H2 ≥4"},
+        {"type": "regex", "value": "凭.*证件.*开锁|凭证件开锁", "desc": "行业规范占位"},
+        {"type": "regex", "value": "2%-5%|2%-5 %", "desc": "须含关键词密度指引"}
+      ]
+    }
+  ]
+}

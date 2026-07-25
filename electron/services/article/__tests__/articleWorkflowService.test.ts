@@ -1,0 +1,267 @@
+/**
+ * articleWorkflowService.test.ts
+ *
+ * #135/T3c: transitionArticle 状态机测试（T1 设计落地）。
+ *
+ * 测试策略（#50）：不依赖真 SQLite/Electron，注入 mock db（参考 contextManager.test.ts）。
+ * mock db 持有内存状态（status + review_status + article_reviews 行），prepare() 按语句
+ * 返回不同的 {get/all/run} 实现，模拟 better-sqlite3 的事务语义。
+ *
+ * 覆盖：合法转换通过 / 非法转换抛 InvalidTransitionError / passed=false 改写 *_rejected /
+ * 审核类写 article_reviews 行 / 事务原子性 / safeTransition 吞错。
+ */
+
+import {describe, it} from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  transitionArticle,
+  safeTransition,
+  InvalidTransitionError,
+} from '../articleWorkflowService.ts';
+
+/** 内存 db：模拟 better-sqlite3 的 prepare/get/all/run + transaction。 */
+function makeDb(initial: {status: string; review_status: string; project_id: number}) {
+  const state = {...initial};
+  const reviews: Array<Record<string, unknown>> = [];
+
+  return {
+    state,
+    reviews,
+    prepare(sql: string) {
+      return {
+        // 查当前态
+        get: (..._args: unknown[]) => {
+          if (/SELECT status, review_status/.test(sql)) {
+            return {status: state.status, review_status: state.review_status};
+          }
+          if (/SELECT project_id/.test(sql)) {
+            return {project_id: state.project_id};
+          }
+          return undefined;
+        },
+        all: () => reviews,
+        run: (...args: unknown[]) => {
+          if (/UPDATE agent_artifacts/.test(sql)) {
+            // 按 SET 子句里 ? 的出现顺序解析：updated_at 总在前，其后按出现顺序
+            // 形如 SET updated_at=?, status=?, review_status=? WHERE id=?
+            // 或   SET updated_at=?, status=? WHERE id=?
+            // 或   SET updated_at=?, review_status=? WHERE id=?
+            const setClause = sql.split('WHERE')[0];
+            const colOrder: string[] = [];
+            const re = /(\w+)\s*=\s*\?/g;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(setClause)) !== null) colOrder.push(m[1]);
+            for (let i = 0; i < colOrder.length; i++) {
+              const col = colOrder[i];
+              const val = args[i];
+              if (col === 'status') state.status = val as string;
+              else if (col === 'review_status') state.review_status = val as string;
+            }
+            return {changes: 1};
+          }
+          if (/INSERT INTO article_reviews/.test(sql)) {
+            reviews.push({sql, args});
+            return {lastInsertRowid: reviews.length, changes: 1};
+          }
+          return {changes: 0};
+        },
+      };
+    },
+    transaction<T>(fn: () => T): () => T {
+      return () => fn();
+    },
+  } as unknown as ReturnType<typeof import('../../../db/connection').getDb>;
+}
+
+// ── 合法转换 ──────────────────────────────────────────────────────────────────
+
+describe('transitionArticle — 生成链（status）', () => {
+  it('generating → draft 合法（finalize）', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(1, {status: 'draft'}, {trigger: 'worker_generation'}, db);
+    assert.equal(result.status, 'draft');
+    assert.equal(result.reviewStatus, 'pending');
+  });
+
+  it('generating → failed 合法（pipeline_error / reaper）', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(1, {status: 'failed'}, {trigger: 'pipeline_error'}, db);
+    assert.equal(result.status, 'failed');
+  });
+
+  it('draft → failed 合法（reaper / 手动）', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(1, {status: 'failed'}, {trigger: 'reaper'}, db);
+    assert.equal(result.status, 'failed');
+  });
+
+  it('failed → draft 非法（终态不可复活）', () => {
+    const db = makeDb({status: 'failed', review_status: 'pending', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {status: 'draft'}, {trigger: 'manual'}, db),
+      InvalidTransitionError,
+    );
+  });
+});
+
+// ── 审核链（review_status）─────────────────────────────────────────────────────
+
+describe('transitionArticle — 审核链（review_status）', () => {
+  it('pending → claim_reviewed 合法', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'claim_review', reviewer: 'doubao', passed: true},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'claim_reviewed');
+  });
+
+  it('claim_review 审 passed=false → 自动改写为 claim_rejected', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'claim_review', reviewer: 'doubao', passed: false},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'claim_rejected');
+  });
+
+  it('claim_reviewed → geo_reviewed 合法', () => {
+    const db = makeDb({status: 'draft', review_status: 'claim_reviewed', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'geo_reviewed'},
+      {trigger: 'geo_review', reviewer: 'doubao'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'geo_reviewed');
+  });
+
+  it('geo_review 审 passed=false → 自动改写为 geo_rejected', () => {
+    const db = makeDb({status: 'draft', review_status: 'claim_reviewed', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'geo_reviewed'},
+      {trigger: 'geo_review', passed: false},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'geo_rejected');
+  });
+
+  it('geo_reviewed → approved 合法', () => {
+    const db = makeDb({status: 'draft', review_status: 'geo_reviewed', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'approved'},
+      {trigger: 'manual_review', reviewer: 'human'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'approved');
+  });
+
+  it('claim_rejected → pending 合法（打回重审）', () => {
+    const db = makeDb({status: 'draft', review_status: 'claim_rejected', project_id: 1});
+    const result = transitionArticle(1, {reviewStatus: 'pending'}, {trigger: 'resubmit'}, db);
+    assert.equal(result.reviewStatus, 'pending');
+  });
+
+  it('geo_rejected → pending 合法（打回重审）', () => {
+    const db = makeDb({status: 'draft', review_status: 'geo_rejected', project_id: 1});
+    const result = transitionArticle(1, {reviewStatus: 'pending'}, {trigger: 'resubmit'}, db);
+    assert.equal(result.reviewStatus, 'pending');
+  });
+
+  it('pending → geo_reviewed 非法（跳过 claim）', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {reviewStatus: 'geo_reviewed'}, {trigger: 'geo_review'}, db),
+      InvalidTransitionError,
+    );
+  });
+
+  it('claim_rejected → approved 非法（未重审）', () => {
+    const db = makeDb({status: 'draft', review_status: 'claim_rejected', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {reviewStatus: 'approved'}, {trigger: 'manual_review'}, db),
+      InvalidTransitionError,
+    );
+  });
+
+  it('generating → approved 非法（跳过生成）', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {reviewStatus: 'approved'}, {trigger: 'manual_review'}, db),
+      InvalidTransitionError,
+    );
+  });
+});
+
+// ── 副作用 + 边界 ─────────────────────────────────────────────────────────────
+
+describe('transitionArticle — 副作用与边界', () => {
+  it('审核类转换写一行 article_reviews', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 7});
+    transitionArticle(
+      1,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'claim_review', reviewer: 'doubao', passed: true, reviewNote: '事实准确'},
+      db,
+    );
+    assert.equal((db as unknown as {reviews: unknown[]}).reviews.length, 1);
+  });
+
+  it('非审核转换（generating→draft）不写 article_reviews', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 7});
+    transitionArticle(1, {status: 'draft'}, {trigger: 'worker_generation'}, db);
+    assert.equal((db as unknown as {reviews: unknown[]}).reviews.length, 0);
+  });
+
+  it('target 两列都为空抛错', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {}, {trigger: 'noop'}, db),
+      /至少指定/,
+    );
+  });
+
+  it('allowOverride 跳过转换图校验（admin 强制）', () => {
+    const db = makeDb({status: 'failed', review_status: 'pending', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {status: 'draft'},
+      {trigger: 'admin_override', allowOverride: true},
+      db,
+    );
+    assert.equal(result.status, 'draft');
+  });
+
+  it('artifact 不存在抛错', () => {
+    const db = {
+      prepare: () => ({get: () => undefined, all: () => [], run: () => ({})}),
+      transaction: <T>(fn: () => T) => () => fn(),
+    } as unknown as ReturnType<typeof import('../../../db/connection').getDb>;
+    assert.throws(
+      () => transitionArticle(999, {status: 'draft'}, {trigger: 'x'}, db),
+      /不存在/,
+    );
+  });
+});
+
+describe('safeTransition', () => {
+  it('合法转换正常执行', () => {
+    const db = makeDb({status: 'generating', review_status: 'pending', project_id: 1});
+    safeTransition(1, {status: 'failed'}, {trigger: 'pipeline_error'}, db);
+    assert.equal((db as unknown as {state: {status: string}}).state.status, 'failed');
+  });
+
+  it('非法转换吞错不抛（失败分支专用）', () => {
+    const db = makeDb({status: 'failed', review_status: 'pending', project_id: 1});
+    // 不应抛错——pipeline catch 块依赖此行为不被状态机二次失败掩盖
+    assert.doesNotThrow(() =>
+      safeTransition(1, {status: 'draft'}, {trigger: 'pipeline_error'}, db),
+    );
+  });
+});

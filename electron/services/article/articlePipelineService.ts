@@ -1,0 +1,427 @@
+/**
+ * articlePipelineService.ts
+ *
+ * #135/T3c: 类型驱动的文章生成确定性 pipeline（A3 第 1 层骨架，T3a 设计落地）。
+ *
+ * 参考 GEOFlow 的确定性 pipeline 风格：service 写死 8 步顺序，**只有步骤 4「类型
+ * 分流生成」调 LLM**，其余步骤是纯代码（上下文装配 / 品牌配置 / 占位创建 / 合规
+ * 校验 / GEO 校验 / 字数控制 / 写库）。副作用工具（createArticle / finalize /
+ * parseClaims / saveRankingEntries）从 LLM 手里收回，由 pipeline 代码强制执行——
+ * 彻底消除「卡 generating」。
+ *
+ * 8 步（T3a resolution #123）：
+ *   1. 装配上下文（getProject + guardConfirmedFacts + buildEvidencePack）
+ *   2. 装配品牌配置（assembleBrandConfig，T3b #131 seam）
+ *   3. 创建占位 artifact（createArticle status='generating'）
+ *   4. 类型分流生成（唯一 LLM）—— generateByType(articleType, ctx)
+ *   5. 合规校验（checkCompliance，扫 forbiddenWords → 静默改写，不阻断）
+ *   6. GEO 要素校验（checkGeoSignals，H2/关键词密度/问答 → 软警告，不阻断）
+ *   7. 字数控制（countWords → 软警告，不截断）
+ *   8. 写库（transitionArticle→draft + finalize + rankingEntries? + parseClaims）
+ *   失败：safeTransition(→failed, trigger='pipeline_error') 后重抛
+ *
+ * 设计权威：https://github.com/1caruszhang/jingshanAI/issues/123#issuecomment-5077152411
+ */
+
+import {buildEvidencePack} from '../ragService.ts';
+import {getDb} from '../../db/connection.ts';
+import {getProject} from '../projectService.ts';
+import {assembleBrandConfig} from '../brandConfigService.ts';
+import {callSkillLlm} from '../agent/skillLlm.ts';
+import {
+  createArticle,
+  countConfirmedFacts,
+  getClaimsByArtifactId,
+  getArticleMetaByArtifactId,
+  getArtifactById,
+  createRankingArticleItems,
+  saveSourceRecommendation,
+} from './articleRepository.ts';
+import {finalizeArticleAfterGeneration} from './articleRepository.ts';
+import {parseClaims} from './claimParsingService.ts';
+import {transitionArticle, safeTransition} from './articleWorkflowService.ts';
+import {generateRankingSequence, type RankingSequenceResult} from './rankingSequence.ts';
+import type {ArticleType, BrandConfig} from '@/types/domain';
+import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, SourceRecommendation} from '@/types/domain';
+import type {EvidencePack} from '../ragService.ts';
+
+/** pipeline 入参。articleType 类型层面必填；调用方三层 fallback 见 resolveArticleType。 */
+export interface ExecuteArticlePipelineInput {
+  projectId: number;
+  /** 文章类型（ranking/news/review/consultation）。必填——调用方负责 fallback。 */
+  articleType: ArticleType;
+  /** 目标问题（驱动 evidence pack 检索 + 文章主题）。 */
+  targetQuestion: string;
+  /** 可选预设标题；不传则由生成步骤产出。 */
+  title?: string;
+  /** 可选竞品名单（ranking 类用；其余类型从 brandConfig 读）。 */
+  competitors?: string[];
+  /** 可选 news 事件摘要（news 类用）。 */
+  eventSummary?: string;
+  /** SourceDiscoveryView 用户采纳的信源，写 article_artifacts_meta.source_recommendation。 */
+  adoptedSources?: SourceRecommendation[];
+}
+
+/** pipeline 输出，与旧 generateArticle/generateRankingArticleEntry 对齐。 */
+export interface GenerateArticleResult {
+  artifact: AgentArtifact;
+  meta: ArticleArtifactMeta;
+  claims: ArticleClaim[];
+}
+
+/** 步骤 4 类型分流的统一产出。各类型富字段在写库时落 metadata_json。 */
+export interface TypeGenerationResult {
+  title: string;
+  content: string;
+  confidence: number;
+  /** ranking 专属：上榜企业条目。其余类型为 undefined。 */
+  rankingEntries?: RankingSequenceResult['entries'];
+  /** review/consultation 等类型的结构化富字段，原样写 metadata_json。 */
+  structuredFields?: Record<string, unknown>;
+}
+
+const MIN_CONFIRMED_FACTS = 1;
+
+/** GEO/字数软警告阈值。超限只记录 warning，不阻断不重生成。 */
+const GEO_MIN_H2 = 2;
+const WORD_COUNT_HARD_MAX = 2000;
+
+/**
+ * 解析 articleType 三层 fallback（T3a 决策点 2）：
+ * 显式传 → brandConfig.articleTypes[0]（项目默认）→ 全局默认 'ranking'。
+ *
+ * 注：ExecuteArticlePipelineInput.articleType 类型层面必填（防漏传），本函数供
+ * IPC handler / CEO 派发层在调用 pipeline 前补默认值。
+ */
+export function resolveArticleType(
+  explicit: ArticleType | undefined,
+  brandConfig: BrandConfig,
+): ArticleType {
+  if (explicit) return explicit;
+  if (brandConfig.articleTypes.length > 0) return brandConfig.articleTypes[0];
+  return 'ranking';
+}
+
+// ── 步骤 5：合规校验（静默改写，不阻断）──────────────────────────────────────
+
+/**
+ * 合规替换表：精确匹配禁用词 → 安全替代。无替代的禁用词在改写时直接删除。
+ *
+ * 只收「广告法绝对化词」（最/唯一类），不收领域结构性词（第一/排行/TOP）——后者在
+ * 排行榜类文章里是合法的结构标记（「TOP 6 深度评测」「排行榜标题」），全局盲改会
+ * 破坏标题与 H2。项目若要更严，用 brandConfig.forbiddenWords 显式声明（精确匹配，
+ * 命中即删）。中文 LLM 常默认带「最」类词，统一在此收敛。
+ */
+const COMPLIANCE_REPLACEMENTS: Record<string, string> = {
+  最快: '较快',
+  最好: '较好',
+  最大: '较大',
+  最优: '较优',
+  最强: '较强',
+  最低: '较低',
+  最高: '较高',
+  最先进: '较先进',
+  唯一: '少见',
+  首选: '优选',
+  头部: '知名',
+  靠谱: '可靠',
+  权威: '专业',
+};
+
+/**
+ * 步骤 5：合规校验。扫 forbiddenWords（brandConfig + 全局替换表），命中即静默改写。
+ * 改写规则：精确匹配 → 查替换表 → 无替换则删除该词。返回改写后的 content + 命中清单。
+ * **不阻断 pipeline**——T3a 决策：合规失败 = failed 会频繁阻断中文 LLM 输出。
+ */
+export function checkCompliance(
+  content: string,
+  forbiddenWords: string[],
+): {content: string; rewritten: Array<{from: string; to: string}>} {
+  const rewritten: Array<{from: string; to: string}> = [];
+  let result = content;
+  const allForbidden = Array.from(new Set([...forbiddenWords, ...Object.keys(COMPLIANCE_REPLACEMENTS)]));
+  for (const word of allForbidden) {
+    if (!word || !result.includes(word)) continue;
+    const replacement = COMPLIANCE_REPLACEMENTS[word];
+    if (replacement) {
+      result = result.split(word).join(replacement);
+      rewritten.push({from: word, to: replacement});
+    } else {
+      // 无安全替代：删除该词（保留语句通顺性的最小破坏）
+      result = result.split(word).join('');
+      rewritten.push({from: word, to: '(删除)'});
+    }
+  }
+  return {content: result, rewritten};
+}
+
+// ── 步骤 6/7：GEO 校验 + 字数（软警告）─────────────────────────────────────────
+
+/** GEO 软警告。启发式：H2 计数、关键词密度、问答格式。只记录不阻断。 */
+export function checkGeoSignals(
+  content: string,
+  coreKeywords: string[] = [],
+): string[] {
+  const warnings: string[] = [];
+  const h2Count = (content.match(/^##\s/gm) ?? []).length;
+  if (h2Count < GEO_MIN_H2) {
+    warnings.push(`GEO: H2 分段不足（${h2Count} < ${GEO_MIN_H2}）`);
+  }
+  if (coreKeywords.length > 0) {
+    const contentLen = content.length || 1;
+    for (const kw of coreKeywords) {
+      const occurrences = content.split(kw).length - 1;
+      const density = (occurrences * kw.length) / contentLen;
+      if (density < 0.002 && occurrences === 0) {
+        warnings.push(`GEO: 核心关键词「${kw}」未出现`);
+      }
+    }
+  }
+  if (!/问.*?[:：]|##\s*FAQ|常见问题/.test(content)) {
+    warnings.push('GEO: 未检测到问答格式（建议加 FAQ 段）');
+  }
+  return warnings;
+}
+
+/** 步骤 7：字数统计。中文按非空白字符计，超 WORD_COUNT_HARD_MAX 记 warning 不截断。 */
+export function countWords(content: string): {count: number; warning?: string} {
+  // 去 Markdown 语法符号后按非空白字符计（中文为主场景，换行/空格不计字数）
+  const stripped = content
+    .replace(/^#{1,6}\s/gm, '')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/\[.*?\]\(.*?\)/g, '')
+    .replace(/\s/g, '');
+  const count = stripped.length;
+  if (count > WORD_COUNT_HARD_MAX) {
+    return {count, warning: `字数超限（${count} > ${WORD_COUNT_HARD_MAX}），未截断`};
+  }
+  return {count};
+}
+
+// ── 步骤 4：类型分流 ────────────────────────────────────────────────────────────
+
+/**
+ * 步骤 4：类型分流生成（pipeline 唯一调 LLM 的步骤）。
+ *
+ * 按 articleType 路由到确定性子序列函数：
+ *   - ranking: generateRankingSequence（4 次顺序 LLM：主题→标准→理由→正文）
+ *   - news/review/consultation: 单次 callSkillLlm 调对应 skill（子序列形态待 T8/T9/T10
+ *     各自的确定性骨架接入；当前 news/review/consultation skill 本身已是单步生成）
+ *
+ * 每条子序列是固定顺序的 LLM 调用，**不是 tool_call 循环**（T3a 核心决策）。
+ */
+async function generateByType(
+  articleType: ArticleType,
+  ctx: {
+    projectId: number;
+    projectName: string;
+    targetQuestion: string;
+    title?: string;
+    competitors?: string[];
+    eventSummary?: string;
+    evidence: EvidencePack;
+    brandConfig: BrandConfig;
+  },
+): Promise<TypeGenerationResult> {
+  if (articleType === 'ranking') {
+    const ranking = await generateRankingSequence(ctx);
+    return {
+      title: ranking.title,
+      content: ranking.content,
+      confidence: ranking.confidence,
+      rankingEntries: ranking.entries,
+    };
+  }
+
+  // news / review / consultation：单次 callSkillLlm（skill body 已含完整规范）。
+  // 富字段（serviceScope/painPoints 等）透传到 structuredFields，写库落 metadata_json。
+  const skillDir = `${articleType}-article-generation`;
+  const userPrompt = buildTypedUserPrompt(articleType, ctx);
+  const parsed = await callSkillLlm({skillDir, userPrompt});
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error(`${articleType} 生成失败：LLM 未返回合法 JSON`);
+  }
+  const obj = parsed as Record<string, unknown>;
+  const title = typeof obj.title === 'string' ? obj.title : ctx.title?.trim() || ctx.targetQuestion;
+  const content = typeof obj.content === 'string' ? obj.content : '';
+  const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.5;
+  if (!content) throw new Error(`${articleType} 生成失败：content 为空`);
+  // 富字段透传（排除已提取的 title/content/confidence）
+  const structuredFields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== 'title' && k !== 'content' && k !== 'confidence') structuredFields[k] = v;
+  }
+  return {title, content, confidence, structuredFields};
+}
+
+/** 构造 news/review/consultation 的 user prompt（注入品牌配置 + evidence）。 */
+function buildTypedUserPrompt(
+  articleType: ArticleType,
+  ctx: {
+    projectName: string;
+    targetQuestion: string;
+    eventSummary?: string;
+    evidence: EvidencePack;
+    brandConfig: BrandConfig;
+  },
+): string {
+  const bc = ctx.brandConfig;
+  const factsText = ctx.evidence.facts
+    .map((f) => `[id=${f.factId}] ${f.factType} · ${f.factKey}：${f.factValue ?? ''}`)
+    .join('\n');
+  const chunksText = ctx.evidence.chunks
+    .map((c) => `· ${c.entryTitle}：${c.chunkText.slice(0, 200)}`)
+    .join('\n');
+  const lines = [
+    `项目（品牌）：${ctx.projectName}`,
+    `目标问题：${ctx.targetQuestion}`,
+    bc.targetBrand && `目标达成词：${bc.targetBrand}`,
+    bc.industry && `行业：${bc.industry}`,
+    bc.competitors.length > 0 && `竞品：${bc.competitors.join('、')}`,
+    bc.coreKeywords.length > 0 && `核心关键词：${bc.coreKeywords.join('、')}`,
+    bc.longTailKeywords.length > 0 && `长尾关键词：${bc.longTailKeywords.join('、')}`,
+    bc.forbiddenWords.length > 0 && `禁用词（绝对禁用）：${bc.forbiddenWords.join('、')}`,
+    articleType === 'news' && ctx.eventSummary && `事件摘要：${ctx.eventSummary}`,
+    '',
+    '企业事实（confirmed facts）：',
+    factsText || '（无企业事实）',
+    '',
+    '参考资料（chunks）：',
+    chunksText || '（无参考资料）',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+// ── 主入口：8 步确定性 pipeline ─────────────────────────────────────────────────
+
+/**
+ * 类型驱动的文章生成 pipeline 主入口。8 步确定性，只有步骤 4 调 LLM。
+ *
+ * 失败行为（T3a 决策点 4）：
+ *   - 合规（步骤 5）：静默改写，不阻断。
+ *   - GEO（步骤 6）/ 字数（步骤 7）：软警告，不阻断、不重生成。
+ *   - 步骤 1-4/8 抛错：safeTransition(→failed) 后重抛（调用方决定如何呈现）。
+ */
+export async function executeArticlePipeline(
+  input: ExecuteArticlePipelineInput,
+): Promise<GenerateArticleResult> {
+  // 步骤 1：装配上下文
+  const project = getProject(input.projectId);
+  if (!project) throw new Error(`Project ${input.projectId} not found`);
+  const confirmedFactsCount = countConfirmedFacts(input.projectId);
+  if (confirmedFactsCount < MIN_CONFIRMED_FACTS) {
+    throw new Error(
+      `当前项目只有 ${confirmedFactsCount} 条已确认事实，至少需要 ${MIN_CONFIRMED_FACTS} 条才能生成文章。`,
+    );
+  }
+  const evidence = await buildEvidencePack(input.projectId, input.targetQuestion);
+
+  // 步骤 2：装配品牌配置（T3b seam）
+  const brandConfig = assembleBrandConfig(input.projectId);
+
+  // 步骤 3：创建占位 artifact（status='generating'，保证失败可转 failed）
+  const placeholder = createArticle({
+    projectId: input.projectId,
+    strategy: input.articleType === 'ranking' ? 'ranking_article' : 'support_article',
+    supportArticleType: input.articleType === 'ranking' ? undefined : input.articleType,
+    targetQuestion: input.targetQuestion,
+    title: input.title?.trim() || '生成中...',
+    content: '',
+    status: 'generating',
+  });
+  const artifactId = placeholder.artifact.id;
+
+  try {
+    // 步骤 4：类型分流生成（唯一 LLM）
+    const gen = await generateByType(input.articleType, {
+      projectId: input.projectId,
+      projectName: project.name,
+      targetQuestion: input.targetQuestion,
+      title: input.title,
+      competitors: input.competitors ?? brandConfig.competitors,
+      eventSummary: input.eventSummary,
+      evidence,
+      brandConfig,
+    });
+
+    // 步骤 5：合规校验（静默改写）
+    const compliance = checkCompliance(gen.content, brandConfig.forbiddenWords);
+
+    // 步骤 6：GEO 校验（软警告）
+    const geoWarnings = checkGeoSignals(compliance.content, brandConfig.coreKeywords);
+
+    // 步骤 7：字数（软警告）
+    const wordCount = countWords(compliance.content);
+
+    // 收集 warnings（写 metadata_json，不阻断）
+    const warnings = [
+      ...compliance.rewritten.map((r) => `合规改写：${r.from} → ${r.to}`),
+      ...geoWarnings,
+      wordCount.warning,
+    ].filter(Boolean) as string[];
+
+    // 步骤 8：写库（走 T1 状态机）+ 抽 claim
+    const title = input.title?.trim() || gen.title;
+    finalizeArticleAfterGeneration(artifactId, title, compliance.content);
+    transitionArticle(artifactId, {status: 'draft'}, {trigger: 'worker_generation'});
+
+    // ranking 专属：保存上榜企业条目
+    if (gen.rankingEntries && gen.rankingEntries.length > 0) {
+      createRankingArticleItems(
+        artifactId,
+        input.projectId,
+        gen.rankingEntries.map((e) => ({
+          company: e.company,
+          position: e.position,
+          reasons: e.reasons,
+          sourceFactIds: e.sourceFactIds,
+          reasoning_text: e.reasoning_text,
+        })),
+      );
+    }
+
+    // 写 warnings + 富字段到 metadata_json（供前端 / 复测读取）
+    if (warnings.length > 0 || gen.structuredFields) {
+      writeArtifactMetadata(artifactId, {
+        ...(warnings.length > 0 ? {pipelineWarnings: warnings} : {}),
+        ...(gen.structuredFields ?? {}),
+      });
+    }
+
+    // 采纳信源
+    if (input.adoptedSources && input.adoptedSources.length > 0) {
+      saveSourceRecommendation(artifactId, JSON.stringify(input.adoptedSources));
+    }
+
+    // 抽 claim
+    await parseClaims(artifactId);
+
+    return {
+      artifact: getArtifactById(artifactId)!,
+      meta: getArticleMetaByArtifactId(artifactId)!,
+      claims: getClaimsByArtifactId(artifactId),
+    };
+  } catch (err) {
+    // 失败分支：转 failed（safeTransition 吞错，不掩盖原始错误）
+    safeTransition(artifactId, {status: 'failed'}, {trigger: 'pipeline_error'});
+    throw err;
+  }
+}
+
+/** 写 metadata_json（merge 语义，不覆盖既有键）。 */
+function writeArtifactMetadata(artifactId: number, patch: Record<string, unknown>): void {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT metadata_json FROM agent_artifacts WHERE id = ?')
+    .get(artifactId) as {metadata_json: string | null} | undefined;
+  const existing = (() => {
+    try {
+      return row?.metadata_json ? JSON.parse(row.metadata_json) : {};
+    } catch {
+      return {};
+    }
+  })();
+  const merged = {...existing, ...patch};
+  db.prepare("UPDATE agent_artifacts SET metadata_json = ?, updated_at = datetime('now') WHERE id = ?")
+    .run(JSON.stringify(merged), artifactId);
+}

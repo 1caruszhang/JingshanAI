@@ -43,8 +43,9 @@ describe('#62 cutover — question.generate service route', () => {
 
 describe('#62 cutover — migrated:false md-driven skills', () => {
   it('an unmigrated md-driven skill carries migrated:false through route()', async () => {
-    // support-article-planning is an md-driven skill with migrated:false.
-    const result = await route('请做支持类文章大纲', ctx, {blockHook: allowAll});
+    // consultation-article-generation is an md-driven skill with migrated:false
+    // (#134: support-article-planning retired, merged into consultation).
+    const result = await route('请做咨询文章', ctx, {blockHook: allowAll});
     assert.equal(result.type, 'skill');
     if (result.type !== 'skill') return;
     assert.equal(result.kind, 'md-driven');

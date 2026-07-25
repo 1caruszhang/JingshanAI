@@ -21,9 +21,9 @@ import {tool} from '@langchain/core/tools';
 import type {StructuredTool} from '@langchain/core/tools';
 import type {SubAgent} from 'deepagents';
 import {z} from 'zod';
-import {SystemMessage, HumanMessage} from '@langchain/core/messages';
 import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
 import {createAgentModel} from './geoAgentModel.ts';
+import {callSkillLlm} from './skillLlm.ts';
 import {
   executeClaimReview,
   executeGeoReview,
@@ -104,50 +104,8 @@ export const ReviewReportEnvelopeSchema = z.object({
 });
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/** 读取技能 SKILL.md body（去除 YAML frontmatter）。 */
-function loadSkillBody(skillDir: string): string {
-  const skillPath = join(process.cwd(), 'skills', skillDir, 'SKILL.md');
-  const raw = readFileSync(skillPath, 'utf8');
-  return stripFrontmatter(raw);
-}
-
-/** 安全 JSON parse，去除 markdown code fences。 */
-function safeParseJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 通用 LLM 调用辅助：用技能 SKILL.md 作为 system prompt，传入用户上下文，返回
- * JSON parse 后的对象。调用方负责 Zod 校验。
- */
-async function callSkillLlm(args: {
-  skillDir: string;
-  systemPromptExtra?: string;
-  userPrompt: string;
-}): Promise<unknown> {
-  const model = createAgentModel();
-  const skillBody = loadSkillBody(args.skillDir);
-  const systemText = args.systemPromptExtra
-    ? `${args.systemPromptExtra}\n\n${skillBody}`
-    : skillBody;
-
-  const response = await model.invoke([
-    new SystemMessage(systemText),
-    new HumanMessage(args.userPrompt),
-  ]);
-
-  const text =
-    typeof response.content === 'string'
-      ? response.content
-      : JSON.stringify(response.content);
-  return safeParseJson(text);
-}
+// 注：callSkillLlm / loadSkillBody / safeParseJson 已收敛到 ./skillLlm.ts（#135/T3c），
+// 消除与 contentAgent.ts 的字节级重复副本。本文件其余 helper 仍在此局部定义。
 
 /**
  * Zod 校验辅助：成功返回 data，失败返回 JSON envelope error 字符串。

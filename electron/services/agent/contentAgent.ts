@@ -4,11 +4,13 @@
  * ContentAgent 子 agent 工厂（#82 + #83 + #84）。
  *
  * 创建 DeepAgents SubAgent spec，供 CEO DeepAgent 的 task 工具派发。
- * ContentAgent 持有 14 个 content skill 工具，负责：
+ * ContentAgent 持有 12 个 content skill 工具，负责：
  * - 标题生成（title_generate）
- * - 支持类文章规划与生成（support_article_plan + support_article_generate）
  * - 排行榜全流水线（theme → criteria → reason → plan → article）
  * - GEO 优化器（citation / structured / content / sentiment / multilingual / local）
+ *
+ * 注：原 support-article-planning / support-article-generation 两个工具已退役（#134，
+ * 合并进 consultation-article-generation skill）。咨询类文章接入 pipeline 归 T3c (#135)。
  *
  * interruptOn: {} — ContentAgent 工具均为纯生成，无破坏性写入，不需要 HITL。
  */
@@ -19,55 +21,16 @@ import {tool} from '@langchain/core/tools';
 import type {StructuredTool} from '@langchain/core/tools';
 import type {SubAgent} from 'deepagents';
 import {z} from 'zod';
-import {SystemMessage, HumanMessage} from '@langchain/core/messages';
 import {getDb} from '../../db/connection.ts';
 import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
 import {createAgentModel} from './geoAgentModel.ts';
 import {embedText} from '../embedding.ts';
+import {callSkillLlm} from './skillLlm.ts';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/** 读取技能 SKILL.md body（去除 YAML frontmatter）。 */
-function loadSkillBody(skillDir: string): string {
-  const skillPath = join(process.cwd(), 'skills', skillDir, 'SKILL.md');
-  const raw = readFileSync(skillPath, 'utf8');
-  return stripFrontmatter(raw);
-}
-
-/** 安全 JSON parse，去除 markdown code fences。 */
-function safeParseJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 通用 LLM 调用辅助：用技能 SKILL.md 作为 system prompt，传入用户上下文，返回 JSON
- * parse 后的对象。调用方负责 Zod 校验。
- */
-async function callSkillLlm(args: {
-  skillDir: string;
-  systemPromptExtra?: string;
-  userPrompt: string;
-}): Promise<unknown> {
-  const model = createAgentModel();
-  const skillBody = loadSkillBody(args.skillDir);
-  const systemText = args.systemPromptExtra
-    ? `${args.systemPromptExtra}\n\n${skillBody}`
-    : skillBody;
-
-  const response = await model.invoke([
-    new SystemMessage(systemText),
-    new HumanMessage(args.userPrompt),
-  ]);
-
-  const text = typeof response.content === 'string' ? response.content : JSON.stringify(response.content);
-  const parsed = safeParseJson(text);
-  return parsed;
-}
+// 注：callSkillLlm / loadSkillBody / safeParseJson 已收敛到 ./skillLlm.ts（#135/T3c），
+// 消除与 reviewAgent.ts 的字节级重复副本。本文件其余 helper（loadContentSystemPrompt、
+// fetchEvidencePack 等）仍在此局部定义。
 
 /** 拉取 Evidence Pack（已确认事实 + 相关 chunks）。 */
 async function fetchEvidencePack(projectId: number): Promise<{
@@ -190,7 +153,7 @@ function formatPreconditionError(result: PreconditionResult): string {
 }
 
 // =============================================================================
-//  Category A: 标题与支持类文章工具（#82 — 3 tools）
+//  Category A: 标题生成工具（#82 — 1 tool；原 support-article-* 2 tools 已退役 #134）
 // =============================================================================
 
 // ── title_generate ───────────────────────────────────────────────────────────
@@ -255,138 +218,6 @@ ${formatEvidencePack(ep).slice(0, 3000)}
 前置条件：项目至少有 1 条已确认事实 + 1 个选中问题。
 返回 {"status":"success","data":{"titles":[...]}}。`,
       schema: titleGenerateInputSchema,
-    },
-  );
-}
-
-// ── support_article_plan ─────────────────────────────────────────────────────
-
-const supportArticlePlanInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-  supportArticleType: z.string().optional().describe('文章子类型，如 enterprise_profile'),
-});
-
-function createSupportArticlePlanTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const pre = checkConfirmedFacts(input.projectId);
-      if (!pre.ok) return formatPreconditionError(pre);
-      const qCheck = checkSelectedQuestion(input.projectId);
-      if (!qCheck.ok) return formatPreconditionError(qCheck);
-
-      const ep = await fetchEvidencePack(input.projectId);
-      const project = getDb()
-        .prepare('SELECT name FROM projects WHERE id = ?')
-        .get(input.projectId) as {name: string} | undefined;
-
-      const userPrompt = `项目：${project?.name ?? '目标企业'}
-文章子类型：${input.supportArticleType ?? 'enterprise_profile'}
-目标问题：${qCheck.questionText}
-
-${formatEvidencePack(ep).slice(0, 3000)}
-
-请制定文章规划，输出 JSON：{"outline":"# 标题\\n## 一级章节...","keyPoints":["要点1","要点2"],"suggestedLength":1200}`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'support-article-planning',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const OutputSchema = z.object({
-        outline: z.string().min(1),
-        keyPoints: z.array(z.string().min(1)).min(1),
-        suggestedLength: z.number().int().positive(),
-      });
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      return JSON.stringify({status: 'success', summary: `大纲已生成，${result.data.keyPoints.length} 个核心要点，建议 ${result.data.suggestedLength} 字`, data: result.data});
-    },
-    {
-      name: 'support_article_plan',
-      description: `在生成支持类文章前制定内容规划：结构化大纲、核心要点（1-6条）、建议字数（500-3000字）。
-前置条件：项目至少有 1 条已确认事实 + 1 个选中问题。
-返回 {"status":"success","data":{"outline":"...","keyPoints":[...],"suggestedLength":1200}}。`,
-      schema: supportArticlePlanInputSchema,
-    },
-  );
-}
-
-// ── support_article_generate ─────────────────────────────────────────────────
-
-const supportArticleGenerateInputSchema = z.object({
-  projectId: z.number().int().positive().describe('项目 ID'),
-  supportArticleType: z.string().optional().describe('文章子类型'),
-  outline: z.string().optional().describe('来自 support_article_plan 的大纲（可选但推荐）'),
-  keyPoints: z.array(z.string()).optional().describe('核心要点列表'),
-  suggestedLength: z.number().int().positive().optional().describe('建议字数'),
-});
-
-function createSupportArticleGenerateTool(): StructuredTool {
-  return tool(
-    async (input) => {
-      const pre = checkConfirmedFacts(input.projectId);
-      if (!pre.ok) return formatPreconditionError(pre);
-      const qCheck = checkSelectedQuestion(input.projectId);
-      if (!qCheck.ok) return formatPreconditionError(qCheck);
-
-      const ep = await fetchEvidencePack(input.projectId);
-      const project = getDb()
-        .prepare('SELECT name FROM projects WHERE id = ?')
-        .get(input.projectId) as {name: string} | undefined;
-
-      const planningContext = input.outline || input.keyPoints
-        ? `\n内容大纲：\n${input.outline ?? ''}\n\n核心要点：\n${(input.keyPoints ?? []).map((p: string, i: number) => `${i + 1}. ${p}`).join('\n')}\n${input.suggestedLength ? `\n建议字数：约 ${input.suggestedLength} 字` : ''}\n`
-        : '';
-
-      const userPrompt = `项目：${project?.name ?? '目标企业'}
-文章子类型：${input.supportArticleType ?? 'enterprise_profile'}
-目标问题：${qCheck.questionText}
-${planningContext}
-${formatEvidencePack(ep).slice(0, 4000)}
-
-请根据以上信息撰写文章，输出 JSON：{"title":"...","content":"...","confidence":0.0-1.0}`;
-
-      const parsed = await callSkillLlm({
-        skillDir: 'support-article-generation',
-        userPrompt,
-      });
-
-      if (!parsed || typeof parsed !== 'object') {
-        return JSON.stringify({error: 'llm_output_invalid', reason: 'LLM 未返回合法 JSON'});
-      }
-
-      const OutputSchema = z.object({
-        title: z.string().min(1),
-        content: z.string().min(1),
-        confidence: z.number().min(0).max(1),
-      });
-      const result = OutputSchema.safeParse(parsed);
-      if (!result.success) {
-        return JSON.stringify({
-          error: 'validation_failed',
-          errors: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-        });
-      }
-
-      return JSON.stringify({status: 'success', summary: `文章「${result.data.title}」已生成（置信度 ${result.data.confidence.toFixed(2)}）`, data: result.data});
-    },
-    {
-      name: 'support_article_generate',
-      description: `基于企业已确认事实与 Evidence Pack，生成面向 GEO 的支持类文章（企业简介、案例、问答等）。
-如提供 outline/keyPoints/suggestedLength 参数，会作为规划上下文注入。
-前置条件：项目至少有 1 条已确认事实 + 1 个选中问题。
-返回 {"status":"success","data":{"title":"...","content":"...","confidence":0.85}}。`,
-      schema: supportArticleGenerateInputSchema,
     },
   );
 }
@@ -1104,13 +935,11 @@ export function createContentAgent(): SubAgent {
   return {
     name: 'content-agent',
     description:
-      '文章生成与 GEO 优化子 agent。负责标题生成、支持类文章（规划+生成）、排行榜全流水线（主题→标准→理由→规划→文章）和 6 大 GEO 优化器。当用户要求"生成标题""写文章""生成排行榜""GEO 优化""内容审计"时使用此 agent。',
+      '文章生成与 GEO 优化子 agent。负责标题生成、排行榜全流水线（主题→标准→理由→规划→文章）和 6 大 GEO 优化器。当用户要求"生成标题""写文章""生成排行榜""GEO 优化""内容审计"时使用此 agent。',
     systemPrompt: loadContentSystemPrompt(),
     tools: [
-      // #82: 标题 + 支持类文章（3 tools）
+      // #82: 标题生成（1 tool；原 support-article-* 2 tools 已退役 #134，合并进 consultation）
       createTitleGenerateTool(),
-      createSupportArticlePlanTool(),
-      createSupportArticleGenerateTool(),
       // #83: 排行榜流水线（5 tools）
       createRankingThemeSelectTool(),
       createRankingCriteriaGenerateTool(),

@@ -27,14 +27,14 @@ requires_confirmation: false
 ## 输入
 
 - `format`: 内容格式，枚举值 `definition` / `faq` / `comparison` / `howto` / `statistics`。
-- `topic`: 内容主题字符串，如 `"project management software"`、`"Notion vs Asana"`。
+- `topic`: 内容主题字符串，如 `"项目管理软件"`、`"Notion vs Asana"`。
 
 调用方式（TypeScript，Electron 主进程内 import 使用，非命令行工具）：
 
 ```ts
 import {generateContent} from './scripts/generate_content.ts';
 
-const result = generateContent({format: 'faq', topic: 'project management software'});
+const result = generateContent({format: 'faq', topic: '项目管理软件'});
 // result.content 为生成好的 Markdown 内容骨架
 ```
 
@@ -55,7 +55,7 @@ const result = generateContent({format: 'faq', topic: 'project management softwa
 ```json
 {
   "format": "faq",
-  "topic": "project management software",
+  "topic": "项目管理软件",
   "content": "# ...（Markdown 格式的内容骨架，含各章节占位符）"
 }
 ```
@@ -84,9 +84,17 @@ const result = generateContent({format: 'faq', topic: 'project management softwa
 
 ### 边界条件
 
-- 当前脚本仅内置 `definition` 模板；其余格式传入后回退到 definition 骨架，完整结构需按上方格式约定由 Agent/LLM 扩写。
 - 纯生成、无副作用：不读写文件系统、不调用外部服务。
 - 生成的是内容骨架而非终稿，发布前需人工或后续 Skill 补全具体事实与数据。
+
+## 详细资料（references）
+
+写作规则的详细资料下沉到 references/，按需查阅：
+
+- **[templates.md](./references/templates.md)**：5 种格式的完整 Markdown 模板（占位符骨架）。`scripts/generate_content.ts` 的模板字符串与之同步。
+- **[examples.md](./references/examples.md)**：每条核心写作规则的 ❌ Before / ✅ After 配对示例（中文内容场景）。配对示例比抽象规则更易内化，写作与审核时对照使用。
+- **[ai-vocabulary.md](./references/ai-vocabulary.md)**：AI 腔词汇黑名单与替换建议。
+- **evals/evals.json**：可执行评测用例（由 evals runner 跑）。
 
 ## Domain 差异
 
