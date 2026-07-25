@@ -21,55 +21,16 @@ import {tool} from '@langchain/core/tools';
 import type {StructuredTool} from '@langchain/core/tools';
 import type {SubAgent} from 'deepagents';
 import {z} from 'zod';
-import {SystemMessage, HumanMessage} from '@langchain/core/messages';
 import {getDb} from '../../db/connection.ts';
 import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
 import {createAgentModel} from './geoAgentModel.ts';
 import {embedText} from '../embedding.ts';
+import {callSkillLlm} from './skillLlm.ts';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/** 读取技能 SKILL.md body（去除 YAML frontmatter）。 */
-function loadSkillBody(skillDir: string): string {
-  const skillPath = join(process.cwd(), 'skills', skillDir, 'SKILL.md');
-  const raw = readFileSync(skillPath, 'utf8');
-  return stripFrontmatter(raw);
-}
-
-/** 安全 JSON parse，去除 markdown code fences。 */
-function safeParseJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 通用 LLM 调用辅助：用技能 SKILL.md 作为 system prompt，传入用户上下文，返回 JSON
- * parse 后的对象。调用方负责 Zod 校验。
- */
-async function callSkillLlm(args: {
-  skillDir: string;
-  systemPromptExtra?: string;
-  userPrompt: string;
-}): Promise<unknown> {
-  const model = createAgentModel();
-  const skillBody = loadSkillBody(args.skillDir);
-  const systemText = args.systemPromptExtra
-    ? `${args.systemPromptExtra}\n\n${skillBody}`
-    : skillBody;
-
-  const response = await model.invoke([
-    new SystemMessage(systemText),
-    new HumanMessage(args.userPrompt),
-  ]);
-
-  const text = typeof response.content === 'string' ? response.content : JSON.stringify(response.content);
-  const parsed = safeParseJson(text);
-  return parsed;
-}
+// 注：callSkillLlm / loadSkillBody / safeParseJson 已收敛到 ./skillLlm.ts（#135/T3c），
+// 消除与 reviewAgent.ts 的字节级重复副本。本文件其余 helper（loadContentSystemPrompt、
+// fetchEvidencePack 等）仍在此局部定义。
 
 /** 拉取 Evidence Pack（已确认事实 + 相关 chunks）。 */
 async function fetchEvidencePack(projectId: number): Promise<{
