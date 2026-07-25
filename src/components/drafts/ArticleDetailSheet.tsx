@@ -124,7 +124,8 @@ export default function ArticleDetailSheet({artifactId, open, onOpenChange}: Art
     setStatusLoading(true);
     setError(null);
     try {
-      await articleService.updateStatus(artifactId, status);
+      // #143/T2-b: 走 draft:review → transitionArticle 状态机（写 review_status + article_reviews）。
+      await articleService.review(artifactId, status === 'approved', undefined);
       await fetchDetail(artifactId);
     } catch (err) {
       console.error('Update status failed:', err);

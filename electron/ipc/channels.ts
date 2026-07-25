@@ -205,7 +205,7 @@ export interface IpcChannels {
   // 草稿 / 产物
   'draft:list': (projectId: number) => AgentArtifact[];
   'draft:get': (id: number) => AgentArtifact | null;
-  'draft:update': (id: number, content: string, status?: string) => void;
+  'draft:update': (id: number, content: string) => void;
   'draft:review': (id: number, approved: boolean, note?: string) => void;
 
   // 发布
@@ -243,10 +243,6 @@ export interface IpcChannels {
 
   'article:claimReview': (artifactId: number) => ClaimReviewResult;
   'article:geoReview': (artifactId: number) => GeoReviewResult;
-  'article:updateStatus': (
-    artifactId: number,
-    status: 'draft' | 'claim_reviewed' | 'geo_reviewed' | 'approved' | 'rejected',
-  ) => void;
   'article:updateContent': (artifactId: number, content: string) => void;
 
   // Phase 7：问题池、信源发现、标题生成、排行榜文章

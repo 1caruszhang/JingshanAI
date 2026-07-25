@@ -4,7 +4,7 @@
  * draftService pattern so components depend on a service rather than the raw
  * IPC surface.
  */
-import {articleApi} from '../lib/electron-api';
+import {articleApi, draftApi} from '../lib/electron-api';
 import type {SourceRecommendation} from '../types/domain';
 
 export interface GenerateArticleParams {
@@ -41,8 +41,13 @@ export const articleService = {
     return articleApi.geoReview(artifactId);
   },
 
-  async updateStatus(artifactId: number, status: Parameters<typeof articleApi.updateStatus>[1]) {
-    return articleApi.updateStatus(artifactId, status);
+  /**
+   * #143/T2-b: 人工审核入口统一走 draft:review → transitionArticle 状态机
+   * （写 review_status 列 + article_reviews 行）。approved=true → 'approved'，
+   * false → 'rejected'（终态）。打回重审走 claim_review / geo_review 的 *_rejected 路径。
+   */
+  async review(artifactId: number, approved: boolean, note?: string) {
+    return draftApi.review(artifactId, approved, note);
   },
 
   async updateContent(artifactId: number, content: string) {

@@ -12,7 +12,6 @@ import {
   ArticleGenerateRankingSchema,
   ArticleGenerateSchema,
   ArticleIdSchema,
-  ArticleStatusSchema,
   ArticleUpdateContentSchema,
   AssistantHistorySchema,
   AssistantQueueListSchema,
@@ -106,9 +105,9 @@ import {
   getArticleMetaByArtifactId,
   getClaimsWithSources,
   getReviewsByArtifactId,
-  updateArticleStatus,
   updateArticleContent,
 } from '../services/article/articleRepository.ts';
+import {transitionArticle} from '../services/article/articleWorkflowService.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
 import {getBrandConfig, updateBrandConfig} from '../services/brandConfigService.ts';
@@ -625,19 +624,24 @@ export function registerIpcHandlers() {
     );
   });
 
-  createHandler('draft:update', (id, content, status) => {
-    const validated = DraftUpdateSchema.parse({id, content, status});
+  createHandler('draft:update', (id, content) => {
+    const validated = DraftUpdateSchema.parse({id, content});
+    // 只更 content：状态写点统一走 transitionArticle（draft:review / claim / geo），
+    // 不再在此处 COALESCE status——避免绕过状态机的裸 UPDATE。
     db.prepare(
-      "UPDATE agent_artifacts SET content = ?, status = COALESCE(?, status), updated_at = datetime('now') WHERE id = ?",
-    ).run(validated.content, validated.status ?? null, validated.id);
+      "UPDATE agent_artifacts SET content = ?, updated_at = datetime('now') WHERE id = ?",
+    ).run(validated.content, validated.id);
   });
 
   createHandler('draft:review', (id, approved, note) => {
     const validated = DraftReviewSchema.parse({id, approved, note});
-    const status = validated.approved ? 'approved' : 'rejected';
-    db.prepare(
-      "UPDATE agent_artifacts SET status = ?, metadata_json = json_patch(COALESCE(metadata_json, '{}'), json_object('reviewNote', ?)), updated_at = datetime('now') WHERE id = ?",
-    ).run(status, validated.note ?? null, validated.id);
+    // 走状态机统一入口：写 review_status 列（之前 bug 是写 status 列），
+    // 并由 transitionArticle 在事务内 INSERT article_reviews 行。
+    transitionArticle(
+      validated.id,
+      {reviewStatus: validated.approved ? 'approved' : 'rejected'},
+      {trigger: 'manual_review', reviewer: 'human', reviewNote: validated.note},
+    );
   });
 
   // 发布
@@ -794,12 +798,6 @@ export function registerIpcHandlers() {
   createHandler('article:geoReview', async (artifactId) => {
     const validated = ArticleIdSchema.parse(artifactId);
     return reviewGeo(validated);
-  });
-
-  createHandler('article:updateStatus', (artifactId, status) => {
-    const validatedId = ArticleIdSchema.parse(artifactId);
-    const validatedStatus = ArticleStatusSchema.parse(status);
-    updateArticleStatus(validatedId, validatedStatus);
   });
 
   createHandler('article:updateContent', (artifactId, content) => {

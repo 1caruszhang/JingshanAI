@@ -170,8 +170,7 @@ export const agentTaskApi = {
 export const draftApi = {
   list: (projectId: number) => api.invoke('draft:list', projectId),
   get: (id: number) => api.invoke('draft:get', id),
-  update: (id: number, content: string, status?: string) =>
-    api.invoke('draft:update', id, content, status),
+  update: (id: number, content: string) => api.invoke('draft:update', id, content),
   review: (id: number, approved: boolean, note?: string) =>
     api.invoke('draft:review', id, approved, note),
 };
@@ -207,10 +206,6 @@ export const articleApi = {
   get: (artifactId: number) => api.invoke('article:get', artifactId),
   claimReview: (artifactId: number) => api.invoke('article:claimReview', artifactId),
   geoReview: (artifactId: number) => api.invoke('article:geoReview', artifactId),
-  updateStatus: (
-    artifactId: number,
-    status: Parameters<IpcChannels['article:updateStatus']>[1],
-  ) => api.invoke('article:updateStatus', artifactId, status),
   updateContent: (artifactId: number, content: string) => api.invoke('article:updateContent', artifactId, content),
 };
 
