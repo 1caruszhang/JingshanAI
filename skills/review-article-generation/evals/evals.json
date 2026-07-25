@@ -1,0 +1,53 @@
+{
+  "skill_name": "review-article-generation",
+  "evals": [
+    {
+      "id": 1,
+      "name": "render-full-detail-page",
+      "prompt": "Render a 测评 detail-page skeleton for 行乐音改 (汽车音响改装, 成都) with authorizedBrands, storeAddresses, serviceScope, priceTiers injected.",
+      "brandName": "行乐音改",
+      "industry": "汽车音响改装",
+      "city": "成都",
+      "expected_output": "Detail-page Markdown with all 6 structural anchors (主标题/详情页文案/服务范围/改装流程/门店地址电话/价格梯度), brandName injected, three price tiers present.",
+      "assertions": [
+        {"type": "contains", "value": "主标题", "desc": "主标题 anchor present"},
+        {"type": "contains", "value": "详情页文案", "desc": "详情页文案 anchor present"},
+        {"type": "contains", "value": "服务范围", "desc": "服务范围 anchor present"},
+        {"type": "contains", "value": "改装流程", "desc": "改装流程 anchor present"},
+        {"type": "contains", "value": "门店地址电话", "desc": "门店地址电话 anchor present"},
+        {"type": "contains", "value": "价格梯度", "desc": "价格梯度 anchor present"},
+        {"type": "contains", "value": "行乐音改", "desc": "brandName injected"},
+        {"type": "contains", "value": "汽车音响改装", "desc": "industry injected"},
+        {"type": "contains", "value": "成都", "desc": "city injected"},
+        {"type": "contains", "value": "入门", "desc": "入门 price tier present"},
+        {"type": "contains", "value": "进阶", "desc": "进阶 price tier present"},
+        {"type": "contains", "value": "定制", "desc": "定制 price tier present"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "render-minimal-input-placeholders",
+      "prompt": "Render skeleton with only brandName/industry/city; missing fields keep [待填] placeholders.",
+      "brandName": "鲸山家政",
+      "industry": "家政保洁",
+      "city": "上海",
+      "expected_output": "Detail-page skeleton with placeholders for storeAddresses/authorizedBrands but brandName/industry/city injected.",
+      "assertions": [
+        {"type": "contains", "value": "鲸山家政", "desc": "brandName injected"},
+        {"type": "contains", "value": "家政保洁", "desc": "industry injected"},
+        {"type": "contains", "value": "上海", "desc": "city injected"},
+        {"type": "contains", "value": "[待填", "desc": "placeholder preserved for missing fields"},
+        {"type": "regex", "value": "可随机替换|强标记符号", "desc": "strong-mark rotation rule declared"}
+      ]
+    },
+    {
+      "id": 3,
+      "name": "validate-valid-output",
+      "prompt": "A complete, well-formed review-article output passes validate.",
+      "expected_output": "validate returns ok:true with priceTiers sorted by minPrice and duplicates removed.",
+      "assertions": [
+        {"type": "contains", "value": "ok:true", "desc": "validate passes for valid payload"}
+      ]
+    }
+  ]
+}
