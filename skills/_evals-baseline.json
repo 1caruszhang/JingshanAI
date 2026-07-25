@@ -1,0 +1,29 @@
+[
+  {
+    "skill": "geo-citation-writer",
+    "passed": 5,
+    "total": 5,
+    "cases": [
+      {
+        "case": "write-definition-article",
+        "passed": true
+      },
+      {
+        "case": "write-faq-page",
+        "passed": true
+      },
+      {
+        "case": "write-comparison-guide",
+        "passed": true
+      },
+      {
+        "case": "write-howto-guide",
+        "passed": true
+      },
+      {
+        "case": "write-statistics-roundup",
+        "passed": true
+      }
+    ]
+  }
+]
