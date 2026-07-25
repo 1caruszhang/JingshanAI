@@ -5,7 +5,7 @@ import {Textarea} from '@/components/ui/textarea';
 import {Tabs, TabsList, TabsTrigger, TabsContent} from '@/components/ui/tabs';
 import {useTheme} from '@/hooks/use-theme';
 import {useView} from '@/context/ViewContext';
-import {articleApi} from '@/lib/electron-api';
+import {articleApi, draftApi} from '@/lib/electron-api';
 import {cn} from '@/lib/utils';
 import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, ArticleClaimSource, ArticleReview} from '@/types/domain';
 import ClaimCard from './ClaimCard';
@@ -119,7 +119,8 @@ export default function HumanReviewView() {
     setStatusLoading(true);
     setError(null);
     try {
-      await articleApi.updateStatus(artifactId, status);
+      // #143/T2-b: 走 draft:review → transitionArticle 状态机（写 review_status + article_reviews）。
+      await draftApi.review(artifactId, status === 'approved', undefined);
       await fetchDetail(artifactId);
     } catch (err) {
       console.error('Update status failed:', err);

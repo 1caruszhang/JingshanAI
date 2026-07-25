@@ -225,7 +225,6 @@ export const DraftGetSchema = z.number().int().positive();
 export const DraftUpdateSchema = z.object({
   id: z.number().int().positive(),
   content: z.string(),
-  status: z.string().optional(),
 });
 
 export const DraftReviewSchema = z.object({
@@ -286,14 +285,6 @@ export const ArticleGenerateSchema = z.object({
 });
 
 export const ArticleIdSchema = z.number().int().positive();
-
-export const ArticleStatusSchema = z.enum([
-  'draft',
-  'claim_reviewed',
-  'geo_reviewed',
-  'approved',
-  'rejected',
-]);
 
 export const ArticleUpdateContentSchema = z.object({
   artifactId: z.number().int().positive(),

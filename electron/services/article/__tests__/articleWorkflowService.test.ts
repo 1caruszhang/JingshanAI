@@ -199,6 +199,93 @@ describe('transitionArticle — 审核链（review_status）', () => {
   });
 });
 
+// ── #143/T2-b: draft:review 走 transitionArticle 的语义 ──────────────────────────
+//
+// draft:review IPC handler 现在调 transitionArticle(id, {reviewStatus: approved?'approved':'rejected'},
+// {trigger:'manual_review', reviewer:'human', reviewNote})。下面覆盖：
+//   - approved=true → review_status='approved' + 写一行 article_reviews（reviewer='human'）
+//   - approved=false → review_status='rejected'（终态）
+//   - rejected 是终态：无 → pending 边（打回重审走 claim_rejected/geo_rejected 路径，见下）
+//   - claim_rejected/geo_rejected → pending 仍可走（resubmit 能力保留）
+
+describe('transitionArticle — draft:review (manual_review / human)', () => {
+  it('approved=true → review_status=approved + 写 article_reviews 行（reviewer=human）', () => {
+    // 前置：人工 approve 只能从 geo_reviewed 进入（状态机要求先过 claim + geo）
+    const db = makeDb({status: 'draft', review_status: 'geo_reviewed', project_id: 7});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'approved'},
+      {trigger: 'manual_review', reviewer: 'human', reviewNote: '内容准确，可以发布'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'approved');
+    const reviews = (db as unknown as {reviews: Array<{args: unknown[]}>}).reviews;
+    assert.equal(reviews.length, 1);
+    // article_reviews INSERT 参数顺序：artifact_id, project_id, review_type, reviewer, passed, review_json, created_at
+    assert.equal(reviews[0].args[3], 'human'); // reviewer
+    assert.equal(reviews[0].args[4], 1); // passed
+    const reviewJson = JSON.parse(reviews[0].args[5] as string) as Record<string, unknown>;
+    assert.equal(reviewJson.note, '内容准确，可以发布');
+    assert.equal(reviewJson.trigger, 'manual_review');
+    assert.equal(reviewJson.toReviewStatus, 'approved');
+  });
+
+  it('approved=false → review_status=rejected（终态）+ reviewer=human', () => {
+    // 前置：rejected 可从任意审核中间态进入；这里从 geo_reviewed 拒绝
+    const db = makeDb({status: 'draft', review_status: 'geo_reviewed', project_id: 7});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'rejected'},
+      {trigger: 'manual_review', reviewer: 'human', reviewNote: '事实存疑，驳回'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'rejected');
+    const reviews = (db as unknown as {reviews: Array<{args: unknown[]}>}).reviews;
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].args[3], 'human'); // reviewer
+    // article_reviews.passed 仅在 opts.passed === false 时记 0（claim/geo 自动审核改写路径）。
+    // 手动 draft:review 不设 passed，故 passed 列记 1——这是实现既定语义，手动拒绝
+    // 的判定已由 review_status='rejected' 本身表达，passed 列服务于自动审核的统计。
+    assert.equal(reviews[0].args[4], 1); // passed
+    const reviewJson = JSON.parse(reviews[0].args[5] as string) as Record<string, unknown>;
+    assert.equal(reviewJson.note, '事实存疑，驳回');
+    assert.equal(reviewJson.toReviewStatus, 'rejected');
+  });
+
+  it('rejected 是终态：rejected → pending 非法（无打回边）', () => {
+    // 设计决策（T1 §4）：rejected 是人工硬拒绝的终态。
+    // 打回重审的 resubmit 能力走 claim_rejected / geo_rejected（见下一测试），
+    // 而非 terminal rejected。锁死此约束防止误加边破坏终态语义。
+    const db = makeDb({status: 'draft', review_status: 'rejected', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {reviewStatus: 'pending'}, {trigger: 'manual_review'}, db),
+      InvalidTransitionError,
+    );
+  });
+
+  it('claim_rejected → pending 合法（审核拒绝后打回重审）', () => {
+    const db = makeDb({status: 'draft', review_status: 'claim_rejected', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'pending'},
+      {trigger: 'manual_review', reviewer: 'human'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'pending');
+  });
+
+  it('geo_rejected → pending 合法（审核拒绝后打回重审）', () => {
+    const db = makeDb({status: 'draft', review_status: 'geo_rejected', project_id: 1});
+    const result = transitionArticle(
+      1,
+      {reviewStatus: 'pending'},
+      {trigger: 'manual_review', reviewer: 'human'},
+      db,
+    );
+    assert.equal(result.reviewStatus, 'pending');
+  });
+});
+
 // ── 副作用 + 边界 ─────────────────────────────────────────────────────────────
 
 describe('transitionArticle — 副作用与边界', () => {
