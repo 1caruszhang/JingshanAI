@@ -15,14 +15,60 @@ import { useDashboardData } from './useDashboardData';
 import type { StatListItem } from './StatListSheet';
 // #115: StatListSheet wiring (placeholder items — real content in #117/#118).
 import StatListSheet from './StatListSheet';
+import type { TaskStatus, PublishStatus } from '../../types/domain';
+import { i18n } from '../../lib/i18n';
 
 /** #115: sheet-key state machine for the 4 dashboard stat cards. */
 type DashboardSheetKey = 'projects' | 'tasks' | 'published' | 'visibility';
 
+/** #118: theme string table (zh shape is the canonical key set for both langs). */
+type ThemeStrings = typeof i18n.zh;
+
+/** #118: compact MM-DD formatter (mirrors useDashboardData's private formatDateLabel). */
+function formatStatDate(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${month}-${day}`;
+}
+
+/**
+ * #118: zh/en status label mappers via the theme's i18n lookup. Maps the raw
+ * TaskStatus / PublishStatus union values to user-facing labels so trailing
+ * badges and secondary lines read naturally in both languages.
+ */
+function taskStatusLabel(status: TaskStatus, t: ThemeStrings): string {
+  const map: Record<TaskStatus, string> = {
+    created: t.statSheetStatusCreated,
+    planning: t.statSheetStatusPlanning,
+    running: t.statSheetStatusRunning,
+    waiting_user_input: t.statSheetStatusWaitingUserInput,
+    waiting_approval: t.statSheetStatusWaitingApproval,
+    waiting_external_result: t.statSheetStatusWaitingExternalResult,
+    paused: t.statSheetStatusPaused,
+    retrying: t.statSheetStatusRetrying,
+    completed: t.statSheetStatusCompleted,
+    failed: t.statSheetStatusFailed,
+    cancelled: t.statSheetStatusCancelled,
+  };
+  return map[status] ?? status;
+}
+
+function publishStatusLabel(status: PublishStatus, t: ThemeStrings): string {
+  const map: Record<PublishStatus, string> = {
+    pending: t.statSheetStatusPending,
+    published: t.statSheetStatusPublished,
+    failed: t.statSheetStatusFailed,
+  };
+  return map[status] ?? status;
+}
+
 export default function DashboardView() {
   const { t, cls, lang } = useTheme();
   const { navigateTo } = useView();
-  const { currentUser, setCurrentProject } = useAppState();
+  const { currentUser, setCurrentProject, currentProject } = useAppState();
   const {
     stats,
     trend,
@@ -31,6 +77,9 @@ export default function DashboardView() {
     visibilityChecks,
     hypothesisRules,
     projects,
+    tasks,
+    publishes,
+    visibilityChecksRaw,
     loading,
   } = useDashboardData();
 
@@ -70,6 +119,74 @@ export default function DashboardView() {
       navigateTo('kbIngest', { projectId: p.id });
     },
   }));
+
+  // #118: 3 read-only sheets for current-project cards. Items deliberately
+  // omit onClick so StatListSheet renders them as plain <div> rows (no
+  // chevron, no navigation). currentProject=null beats the per-card =0 check.
+  const taskItems: StatListItem[] = tasks.map((task) => {
+    const label = taskStatusLabel(task.status, t);
+    return {
+      id: task.id,
+      primary: task.title ?? task.user_goal.slice(0, 30),
+      secondary: `${formatStatDate(task.created_at)} · ${label}`,
+      trailing: <Badge variant="secondary">{label}</Badge>,
+    };
+  });
+
+  const publishedItems: StatListItem[] = publishes.map((p) => {
+    const label = publishStatusLabel(p.status, t);
+    return {
+      id: p.id,
+      primary: p.publish_title ?? p.channel_name ?? '未命名',
+      secondary: `${formatStatDate(p.published_at ?? p.created_at)} · ${p.platform ?? ''}`,
+      trailing: <Badge variant="secondary">{label}</Badge>,
+    };
+  });
+
+  const visibilityItems: StatListItem[] = visibilityChecksRaw.map((c) => {
+    const hit = !!(c.mentioned || c.cited);
+    return {
+      id: c.id,
+      primary: c.query ?? '未命名查询',
+      secondary: `${c.target_engine ?? '豆包'} · ${hit ? (t.statSheetVisibilityHit ?? '命中') : (t.statSheetVisibilityMiss ?? '未命中')}`,
+      trailing: <Badge variant="secondary">{c.rank ?? '-'}</Badge>,
+    };
+  });
+
+  // #118: shared empty state when currentProject is null — "选择项目" CTA
+  // reuses the 'projects' sheet (closes this sheet, opens projects list).
+  const selectProjectEmpty = {
+    message: t.statSheetSelectProjectFirst ?? '请先选择项目',
+    cta: (
+      <Button size="sm" onClick={() => setOpenSheet('projects')}>
+        {t.statSheetSelectProject ?? '选择项目'}
+      </Button>
+    ),
+  };
+
+  // #118: per-card zero-state. 生成任务=0 → 去 Agent CTA; others → plain message.
+  const tasksEmpty = currentProject
+    ? {
+        message: t.statSheetNoTasks ?? '暂无生成任务',
+        cta: (
+          <Button
+            size="sm"
+            onClick={() => {
+              closeSheet();
+              navigateTo('aiAgent');
+            }}
+          >
+            {t.statSheetGoAgent ?? '去 Agent 发起任务'}
+          </Button>
+        ),
+      }
+    : selectProjectEmpty;
+  const publishedEmpty = currentProject
+    ? { message: t.statSheetNoPublished ?? '暂无已发布记录' }
+    : selectProjectEmpty;
+  const visibilityEmpty = currentProject
+    ? { message: t.statSheetNoVisibility ?? '暂无可见性命中' }
+    : selectProjectEmpty;
 
   return (
     <div className="space-y-6 pb-8">
@@ -120,24 +237,31 @@ export default function DashboardView() {
           ),
         }}
       />
-      {/* #118 fills content for the 3 read-only cards below. */}
+      {/* #118: 3 read-only sheets for current-project cards (items have no
+          onClick → StatListSheet renders plain <div> rows, no chevron). */}
       <StatListSheet
         open={openSheet === 'tasks'}
         onOpenChange={(o) => !o && setOpenSheet(null)}
         title={t.statSheetTasksTitle ?? '生成任务'}
-        items={[]}
+        subtitle={currentProject ? t.statSheetCurrentProject.replace('{name}', currentProject.name) : undefined}
+        items={taskItems}
+        empty={tasksEmpty}
       />
       <StatListSheet
         open={openSheet === 'published'}
         onOpenChange={(o) => !o && setOpenSheet(null)}
         title={t.statSheetPublishedTitle ?? '已发布内容'}
-        items={[]}
+        subtitle={currentProject ? t.statSheetCurrentProject.replace('{name}', currentProject.name) : undefined}
+        items={publishedItems}
+        empty={publishedEmpty}
       />
       <StatListSheet
         open={openSheet === 'visibility'}
         onOpenChange={(o) => !o && setOpenSheet(null)}
         title={t.statSheetVisibilityTitle ?? '可见性检查'}
-        items={[]}
+        subtitle={currentProject ? t.statSheetCurrentProject.replace('{name}', currentProject.name) : undefined}
+        items={visibilityItems}
+        empty={visibilityEmpty}
       />
     </div>
   );
