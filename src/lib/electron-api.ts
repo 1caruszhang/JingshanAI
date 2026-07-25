@@ -251,3 +251,9 @@ export const settingsApi = {
   get: () => api.invoke('settings:get'),
   set: (patch: Parameters<IpcChannels['settings:set']>[0]) => api.invoke('settings:set', patch),
 };
+
+export const brandConfigApi = {
+  get: (projectId: number) => api.invoke('brandConfig:get', projectId),
+  update: (projectId: number, patch: Parameters<IpcChannels['brandConfig:update']>[1]) =>
+    api.invoke('brandConfig:update', projectId, patch),
+};

@@ -60,6 +60,7 @@ import {
   ReflectionIdSchema,
   ReflectionListSchema,
   SettingsUpdateSchema,
+  BrandConfigUpdateSchema,
   ToolApprovalRespondSchema,
   VectorSearchSchema,
   VisibilityCheckSchema,
@@ -110,6 +111,7 @@ import {
 } from '../services/article/articleRepository.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
+import {getBrandConfig, updateBrandConfig} from '../services/brandConfigService.ts';
 import type {IpcChannels} from './channels.ts';
 import type {
   AgentArtifact,
@@ -924,6 +926,16 @@ export function registerIpcHandlers() {
   createHandler('settings:set', (patch) => {
     const validated = SettingsUpdateSchema.parse(patch);
     return updateUserSettings(validated);
+  });
+
+  // #131/T3b: 项目级品牌配置
+  createHandler('brandConfig:get', (projectId) => {
+    return getBrandConfig(projectId);
+  });
+
+  createHandler('brandConfig:update', (projectId, patch) => {
+    const validated = BrandConfigUpdateSchema.parse(patch);
+    return updateBrandConfig(projectId, validated);
   });
 }
 

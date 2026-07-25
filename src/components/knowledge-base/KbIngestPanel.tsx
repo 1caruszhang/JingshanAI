@@ -39,6 +39,7 @@ import { Trash2, FileText, RefreshCw, Pencil, Check, X, AlertTriangle, Building2
 import { detectFileType, extractFileName } from '@/lib/fileType';
 import { FileTypeBadge } from '../dashboard/FileTypeBadge';
 import FactsConfirmedChip from './FactsConfirmedChip';
+import BrandConfigPanel from './BrandConfigPanel';
 
 interface KbIngestPanelProps {
   projectId: number;
@@ -62,7 +63,7 @@ const statusBadgeMap: Record<
 
 const FACT_STATUS_OPTIONS: FactStatus[] = ['candidate', 'confirmed', 'rejected', 'deprecated'];
 
-type TabValue = 'profile' | 'entries' | 'facts';
+type TabValue = 'profile' | 'entries' | 'facts' | 'brand';
 
 function factStatusLabel(t: Record<string, string>, status: FactStatus): string {
   const map: Record<FactStatus, string> = {
@@ -460,6 +461,7 @@ export default function KbIngestPanel({ projectId, initialTab, initialFactStatus
           <TabsTrigger value="profile">{t.enterpriseProfile ?? '企业资料'}</TabsTrigger>
           <TabsTrigger value="entries">{t.entriesTitle}</TabsTrigger>
           <TabsTrigger value="facts">{t.factReview ?? '事实审核'}</TabsTrigger>
+          <TabsTrigger value="brand">{t.brandConfigTab ?? '品牌配置'}</TabsTrigger>
         </TabsList>
 
         {/* Tab 1: 资料录入 (企业资料补抽 + 文本/文件录入) */}
@@ -724,6 +726,11 @@ export default function KbIngestPanel({ projectId, initialTab, initialFactStatus
               </div>
             )}
           </div>
+        </TabsContent>
+
+        {/* Tab 4: 品牌配置 (#131/T3b) */}
+        <TabsContent value="brand" className="space-y-6">
+          <BrandConfigPanel projectId={projectId} />
         </TabsContent>
       </Tabs>
     </div>

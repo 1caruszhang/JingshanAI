@@ -342,3 +342,15 @@ export const ArticleGenerateRankingSchema = z.object({
 export const SettingsUpdateSchema = z.object({
   userName: z.string().optional(),
 });
+
+// #131/T3b: 项目级品牌配置更新
+export const BrandConfigUpdateSchema = z.object({
+  targetBrand: z.string().nullable().optional(),
+  competitors: z.array(z.string()).optional(),
+  scoreTiers: z.record(z.string(), z.string()).optional(),
+  coreKeywords: z.array(z.string()).optional(),
+  longTailKeywords: z.array(z.string()).optional(),
+  forbiddenWords: z.array(z.string()).optional(),
+  industry: z.string().nullable().optional(),
+  articleTypes: z.array(z.enum(['ranking', 'news', 'review', 'consultation'])).optional(),
+});

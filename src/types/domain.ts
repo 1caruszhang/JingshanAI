@@ -79,6 +79,31 @@ export interface Project {
   updated_at: string;
 }
 
+// #131/T3b: 文章类型 — 4 类文章 pipeline 的分流枚举
+export type ArticleType = 'ranking' | 'news' | 'review' | 'consultation';
+
+// #131/T3b: 项目级品牌配置 — pipeline 第 2 步"品牌配置"注入数据
+// 每个项目一份；generate 时由 assembleBrandConfig(projectId) 装配后注入到 SKILL.md user message。
+export interface BrandConfig {
+  projectId: number;
+  /** 目标达成词（要捧的品牌，如"四川佳祺食品"） */
+  targetBrand: string | null;
+  /** 竞品名单 */
+  competitors: string[];
+  /** 评分梯度：排行榜模板用，键为品牌/档位名，值为 "min-max" 区间字符串 */
+  scoreTiers: Record<string, string>;
+  /** 核心关键词（如"锦江区开锁/换锁/修锁"） */
+  coreKeywords: string[];
+  /** 长尾关键词变体 */
+  longTailKeywords: string[];
+  /** 禁用词（绝对化词汇、"头部/首选/TOP/排行"、广告法违规词） */
+  forbiddenWords: string[];
+  /** 行业类型（决定文案风格：开锁/预制菜/汽车音响改装…） */
+  industry: string | null;
+  /** 该项目启用的文章类型子集 */
+  articleTypes: ArticleType[];
+}
+
 export type KnowledgeEntryStatus = 'pending' | 'indexed' | 'failed';
 
 // 知识库原始条目

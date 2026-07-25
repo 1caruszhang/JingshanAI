@@ -7,6 +7,8 @@ import type {
   ArticleClaimSource,
   ArticleGenerateResult,
   ArticleReview,
+  ArticleType,
+  BrandConfig,
   ChatMessage,
   EnterpriseFact,
   FactReviewIntent,
@@ -283,4 +285,8 @@ export interface IpcChannels {
   // 用户设置（#37 登录信息进设置）
   'settings:get': () => UserSettings;
   'settings:set': (patch: Partial<UserSettings>) => UserSettings;
+
+  // #131/T3b: 项目级品牌配置
+  'brandConfig:get': (projectId: number) => BrandConfig;
+  'brandConfig:update': (projectId: number, patch: Partial<Omit<BrandConfig, 'projectId'>>) => BrandConfig;
 }
