@@ -4,7 +4,9 @@ import {createServer} from 'vite';
 import * as esbuild from 'esbuild';
 
 const VITE_PORT = 5173;
-const VITE_DEV_SERVER_URL = `http://localhost:${VITE_PORT}`;
+// Computed after `vite.listen()` so it reflects the actual bound port
+// (Vite auto-increments when 5173 is taken by a stale process).
+let viteDevServerUrl = '';
 
 mkdirSync('dist-electron/main', {recursive: true});
 mkdirSync('dist-electron/preload', {recursive: true});
@@ -26,7 +28,7 @@ function startElectron() {
   electronProcess = spawn('node', [electronPath, 'dist-electron/main/main.cjs'], {
     env: {
       ...env,
-      VITE_DEV_SERVER_URL,
+      VITE_DEV_SERVER_URL: viteDevServerUrl,
     },
     stdio: 'inherit',
   });
@@ -125,8 +127,14 @@ const vite = await createServer({
 });
 
 await vite.listen(VITE_PORT);
+// Vite bumps the port when VITE_PORT is busy — read the *actual* bound port
+// off the underlying HTTP server so Electron always loads the right URL.
+const addressInfo = vite.httpServer?.address();
+const resolvedPort =
+  addressInfo && typeof addressInfo === 'object' ? addressInfo.port : VITE_PORT;
+viteDevServerUrl = `http://localhost:${resolvedPort}`;
 viteReady = true;
-console.log(`Vite dev server ready at ${VITE_DEV_SERVER_URL}`);
+console.log(`Vite dev server ready at ${viteDevServerUrl}`);
 
 await mainBuild.watch();
 await preloadBuild.watch();
