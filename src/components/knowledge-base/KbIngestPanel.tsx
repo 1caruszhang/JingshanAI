@@ -42,6 +42,13 @@ import FactsConfirmedChip from './FactsConfirmedChip';
 
 interface KbIngestPanelProps {
   projectId: number;
+  /**
+   * #116: 外部 deep-link 入口可指定初始 tab。不传(侧边栏进入)时默认 'profile',
+   * 保持现状不变。kbIngest 不在 KEEP_ALIVE_VIEWS,切换项目会 remount,
+   * useState 初值直接生效,无需同步 effect。
+   */
+  initialTab?: TabValue;
+  initialFactStatus?: FactStatus | 'all';
 }
 
 const statusBadgeMap: Record<
@@ -67,7 +74,7 @@ function factStatusLabel(t: Record<string, string>, status: FactStatus): string 
   return map[status] ?? status;
 }
 
-export default function KbIngestPanel({ projectId }: KbIngestPanelProps) {
+export default function KbIngestPanel({ projectId, initialTab, initialFactStatus }: KbIngestPanelProps) {
   const { cls, t, lang } = useTheme();
   const { setCurrentProject } = useAppState();
   const [project, setProject] = useState<Project | null>(null);
@@ -96,8 +103,8 @@ export default function KbIngestPanel({ projectId }: KbIngestPanelProps) {
   const [riskWarnings, setRiskWarnings] = useState<string[]>([]);
 
   // Fact review state
-  const [activeTab, setActiveTab] = useState<TabValue>('profile');
-  const [factStatusFilter, setFactStatusFilter] = useState<FactStatus | 'all'>('candidate');
+  const [activeTab, setActiveTab] = useState<TabValue>(initialTab ?? 'profile');
+  const [factStatusFilter, setFactStatusFilter] = useState<FactStatus | 'all'>(initialFactStatus ?? 'candidate');
   const [selectedFact, setSelectedFact] = useState<EnterpriseFact | null>(null);
   const [sourceChunkText, setSourceChunkText] = useState<string | null>(null);
 

@@ -21,7 +21,18 @@ function KbIngestWrapper() {
   const { viewParams } = useView();
   const projectId = viewParams.projectId as number | undefined;
   if (!projectId) return <AiWebBuilderView />;
-  return <KbIngestPanel projectId={projectId} />;
+  // #116: 透传 deep-link 参数到 KbIngestPanel。调用侧契约(由 #117 在 dashboard 卡片接):
+  //   企业事实卡  → navigateTo('kbIngest', { projectId, initialTab: 'facts', initialFactStatus: 'confirmed' });
+  //   知识条目卡  → navigateTo('kbIngest', { projectId, initialTab: 'entries' });
+  //   项目数卡等  → navigateTo('kbIngest', { projectId });   // 默认 profile tab
+  // kbIngest 不在 KEEP_ALIVE_VIEWS,切换项目时 panel remount,useState 初值直接生效。
+  return (
+    <KbIngestPanel
+      projectId={projectId}
+      initialTab={viewParams.initialTab as 'profile' | 'entries' | 'facts' | undefined}
+      initialFactStatus={viewParams.initialFactStatus as 'candidate' | 'confirmed' | 'rejected' | 'deprecated' | 'all' | undefined}
+    />
+  );
 }
 
 const viewComponents: Record<View, React.ComponentType> = {
