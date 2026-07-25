@@ -96,6 +96,49 @@ Electron Main (electron/)
 
 `ViewContext` 管理当前视图（`dashboard`、`aiAgent`、`drafts`、`autoLearning`、`aiWebBuilder`、`kbIngest`、`kbCreate`）。`App.tsx` 根据 `activeView` 渲染对应组件，并包裹 `LayoutShell` 与 `ErrorBoundary`。
 
+### 文章生成：双路径收敛（T2 / #141–#146）
+
+文章生成有**两个入口，背后跑同一个确定性 pipeline**（GEOFlow 哲学）。两条路径共享 task 生命周期与状态机，**深度 2 收敛**：任一入口起的 task 在另一入口可见且可推进。
+
+```text
+入口 A（聊天框 agent）                  入口 B（Dashboard IPC 按钮）
+  │                                       │
+  │ CEO 识别文章意图                        │ article:generateRanking
+  │ intentRouter 透传 articleType           │ （handler → generateRankingArticleEntry）
+  │ task(content-agent, description)        │
+  │   └→ ContentAgent.commit_article        │
+  │       ({projectId, articleType})        │
+  │                                       │
+  └─────────────┬─────────────────────────┘
+                ▼
+   executeArticlePipeline（8 步确定性，仅步骤 4 调 LLM）
+       │
+       ├─ step 0 ensurePipelineTask：
+       │    • taskId 传了（入口 A，CEO runtime 已建空壳 origin='agent'）
+       │      → UPDATE current_objective / last_action
+       │    • taskId 没传（入口 B）→ INSERT agent_tasks(origin='ipc', status='running')
+       ├─ step 3 createArticle 携带 taskId → agent_artifacts.task_id 关联
+       ├─ step 8 成功 → UPDATE status='completed'；catch → UPDATE status='failed'
+       └─ 关键节点 updateTaskProgress 更新 last_action（非结构化进度文本）
+
+                ▼
+   状态推进统一走 articleWorkflowService.transitionArticle
+   （对 origin 完全无感——入口 A 起的 task 可在入口 B 推进 review_status，反之亦然）
+```
+
+**关键约定（修改这条链路前必读）：**
+
+- **ContentAgent 不再重复 pipeline 逻辑**。原 5 个 ranking 工具（theme_select / criteria_generate / reason_generate / article_plan / article_generate）已退役，改为单个 `commit_article({projectId, articleType})` 调 pipeline。`articleType` **必填无 fallback**，类型不明时 CEO 反问用户（不代猜、不用 brandConfig 兜底）。
+- **taskId 流向**：CEO runtime 建空壳 task 行（origin='agent'）→ 把 taskId 传给 `createContentAgent(taskId)` → commit_article 通过闭包拿到 taskId → 透传到 pipeline step 0。入口 B 不传 taskId，pipeline step 0 自建 origin='ipc' 行。
+- **task:artifact = 1:N**。一个 agent task 可连续产多个 artifact（一次对话写多篇不同类型文章）；反向关联在 `agent_artifacts.task_id`。
+- **状态写点统一走 `transitionArticle`**，禁止裸 UPDATE status / review_status 列。`draft:review` IPC 走 `transitionArticle(id, {reviewStatus}, {trigger:'manual_review', reviewer:'human'})`；`draft:update` 只更 content 不碰 status。`article:updateStatus` IPC 已退役。
+- **IPC task 状态一步到位**（running → completed/failed），不引入 CEO task 的 9 个中间态；靠 `last_action` 文本提供进度可见性。IPC 路径不发 `agentTask:event`（event 流只服务聊天框 CEO task 流式体验）。
+- **Tasks 面板混排**所有 task，不按 origin 区分（origin 字段给 T4 reaper 用）。
+- **mdDrivenRunner 已瘦身为单次生成函数**（`runMdDrivenSkill`，服务 title-generation）；tool_call 循环机制（toolCallLoop.ts / toolExecutors.ts / ranking skill 的 tools.md）已彻底删除。
+- **铺底座（T4 预留）**：`agent_tasks` 加了 `origin` / `parent_task_id` 列；agent 启动时只读扫项目未完成 task 注入 CEO context（`pendingTasksContext.buildPendingTasksPreamble`），**不自动恢复**——恢复归 T4。
+
+设计权威：[ADR-0001](docs/adr/0001-dual-path-article-pipeline-convergence.md) · spec #141 · wayfinder map #120。
+
 ## 开发约定
 
 - **组件库优先**：基础 UI（按钮、输入、弹窗、Sheet、Card、Badge、Skeleton、Tabs、Select 等）优先使用 shadcn/ui；聊天相关优先使用 AI Elements；图表统一用 ApexCharts。新增组件前先检查 `src/components/ui` 和 `src/components/ai-elements`。
@@ -156,7 +199,7 @@ Single-context layout — `CONTEXT.md` at repo root + `docs/adr/` for architectu
 | ⚠️ 骨架 | Phase 1（仪表盘）、Phase 5（Hybrid Retrieval）、Phase 10（发布/可见性） |
 | ❌ 未实现 | Phase 11（反思学习）、Phase 12（测试/打包） |
 
-Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。下一优先级为 Phase 10（发布计划与豆包可见性检测），其 Agent 侧暂停卡片（`publish.plan`）已在 Phase 9 runtime 中就绪，缺 publish_records 持久化与 VisibilityChecker 真实接入。
+Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。**T2 双路径收敛（#141–#146）已落地**：聊天框 agent 与 Dashboard IPC 按钮收敛为同一个 `executeArticlePipeline` 的两个入口，共享 task 生命周期与 `transitionArticle` 状态机；ContentAgent 通过 `commit_article` 调 pipeline，IPC 路径自建 origin='ipc' task，两入口产出都落库且在任务面板混排可见。下一优先级为 Phase 10（发布计划与豆包可见性检测），其 Agent 侧暂停卡片（`publish.plan`）已在 Phase 9 runtime 中就绪，缺 publish_records 持久化与 VisibilityChecker 真实接入；T4 recovery/reaper（agent 恢复 failed task、reaper 扫超时）已在 T2 铺好 origin/parent_task_id 列底座。
 
 ## 注意事项
 
