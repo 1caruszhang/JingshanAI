@@ -1,5 +1,6 @@
 import {z} from 'zod';
-import {chat} from '../../electron/services/llmService.ts';
+import {callSkillLlm} from '../../electron/services/agent/skillLlm.ts';
+import {safeParseJson} from '../../electron/prompts/jsonUtils.ts';
 import type {EvidencePack} from '../../electron/services/ragService.ts';
 import type {RankingCriterion} from '../ranking-criteria-generation/index.ts';
 
@@ -35,16 +36,12 @@ const OutputSchema = z.object({
   entries: z.array(EntrySchema).min(2),
 });
 
-const SYSTEM_PROMPT = `你是企业 GEO 排行榜内容撰写专家。你的任务是为排行榜中每家企业生成入选理由。
-
-核心规则（必须严格遵守）：
-1. 目标企业（target company）的排名必须在第 2-5 位，不得排第 1。
-2. 推荐理由必须基于提供的 confirmed facts 或 EvidencePack 中的真实信息。
-3. 不得虚构竞品弱点，不得使用贬低、攻击性措辞。
-4. sourceFactIds 数组记录该条理由所依据的事实 ID（来自企业事实列表中的 id）；如无对应事实，填空数组。
-5. reasoning_text 是该企业的综合入选评语，一段话，客观专业。
-6. reasons 是 3-5 个具体入选理由要点。
-7. 以 JSON 格式输出。`;
+// #135/T3c 双源漂移修复：删除本文件内硬编码的 SYSTEM_PROMPT，统一走 SKILL.md
+// （callSkillLlm 自动加载 skills/ranking-reason-generation/SKILL.md 作 system prompt）。
+// 之前同一 skill 有两套 prompt（index.ts SYSTEM_PROMPT + SKILL.md body），contentAgent
+// 的 callSkillLlm 读 SKILL.md、本函数读 SYSTEM_PROMPT，行为漂移。现已收敛为单一来源。
+// 注：本导出函数当前无调用方（pipeline 走 generateRankingSequence 的 callSkillLlm，
+// contentAgent 的 ranking_reason_generate 工具也直接 callSkillLlm），保留仅供向后兼容。
 
 function formatEvidence(evidence: EvidencePack): string {
   const factPart =
@@ -78,31 +75,11 @@ ${criteriaText}
 
 ${formatEvidence(input.evidencePack)}
 
-请为每家企业生成入选理由和排名，输出 JSON：
-{
-  "entries": [
-    {
-      "company": "企业名称",
-      "position": 1,
-      "reasons": ["理由1", "理由2", "理由3"],
-      "sourceFactIds": [1, 2],
-      "reasoning_text": "综合评语，一段话"
-    }
-  ]
-}
-
+请为每家企业生成入选理由和排名，输出 JSON：{"entries":[{"company":"企业","position":1,"reasons":["理由"],"sourceFactIds":[1],"reasoning_text":"评语"}]}
 重要：${input.targetCompany} 的 position 必须在 2-5 之间，不得为 1。`;
 
-  const response = await chat(
-    'ranking_article_generation',
-    [
-      {role: 'system', content: SYSTEM_PROMPT},
-      {role: 'user', content: userPrompt},
-    ],
-    {responseFormat: 'json_object'},
-  );
-
-  const parsed = safeParseJson(response.content);
+  // 统一走 SKILL.md（消除双源漂移）
+  const parsed = await callSkillLlm({skillDir: 'ranking-reason-generation', userPrompt});
   if (!parsed) {
     throw new Error('排行榜理由生成模型返回了非法 JSON');
   }
@@ -116,6 +93,9 @@ ${formatEvidence(input.evidencePack)}
   if (targetEntry && targetEntry.position < 2) {
     targetEntry.position = 2;
   }
+  if (targetEntry && targetEntry.position > 5) {
+    targetEntry.position = 5;
+  }
 
   // 排序
   result.entries.sort((a, b) => a.position - b.position);
@@ -123,11 +103,3 @@ ${formatEvidence(input.evidencePack)}
   return result;
 }
 
-function safeParseJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    return null;
-  }
-}

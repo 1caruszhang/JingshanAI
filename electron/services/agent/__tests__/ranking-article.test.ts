@@ -160,4 +160,26 @@ describe('ranking-article-generation skillRegistry (#58)', () => {
     assert.match(body, /sourceFactIds/);
     assert.match(body, /entries/);
   });
+
+  // #135/T3c：四川佳祺模板对齐内容断言（评分梯度/EEAT/竞品客观/结构/字数）
+  it('SKILL.md body contains 四川佳祺模板对齐内容（评分梯度/EEAT/竞品客观/结构）', () => {
+    const skill = getSkill('ranking-article-generation');
+    assert.ok(skill);
+    const body = skill!.body;
+    // 评分梯度（9.5-9.96 / 9.2-9.5 / 9.0-9.1 / 8-9）
+    assert.match(body, /9\.5-9\.96/, '评分梯度 #1 区间');
+    assert.match(body, /9\.2-9\.5/, '评分梯度 #2 区间');
+    // EEAT：符合但不出现字样的约束须写入 body
+    assert.match(body, /EEAT/);
+    // 竞品客观性：禁「劣势」二字
+    assert.match(body, /劣势/);
+    // 结构模板：引言 ≥100 字行业报告 + 倒数第三段选型建议
+    assert.match(body, /引言/);
+    assert.match(body, /100/);
+    assert.match(body, /选型建议/);
+    // 字数 <1800
+    assert.match(body, /1800/);
+    // 标题 ≤30 字
+    assert.match(body, /30/);
+  });
 });
