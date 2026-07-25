@@ -1,3 +1,5 @@
+import type {ArticleGenStatus as DomainArticleGenStatus, ReviewStatus as DomainReviewStatus} from '@/types/domain';
+
 export type ArticleStrategy = 'support_article' | 'ranking_article';
 
 export type SupportArticleType =
@@ -9,22 +11,19 @@ export type SupportArticleType =
 
 /**
  * 文章生成态（agent_artifacts.status）。T1 (#121) 双列状态机的生成列。
- * 与旧 {@link ArticleStatus}（7 值混合）并存：本类型是 transitionArticle 校验的新权威。
+ *
+ * 权威定义在 src/types/domain.ts（前后端共享，AGENTS.md §类型）。此处 re-export
+ * 仅为本地调用方（./articleTypes.ts）的便利别名——单一来源，不再重复声明。
  */
-export type ArticleGenStatus = 'generating' | 'draft' | 'failed';
+export type ArticleGenStatus = DomainArticleGenStatus;
 
 /**
  * 文章审核态（agent_artifacts.review_status）。T1 (#121) 双列状态机的审核列。
  * 仅 status='draft' 可进入审核链；被拒态（*_rejected）可回 pending 重审，不锁死。
+ *
+ * 权威定义在 src/types/domain.ts，此处 re-export 同上。
  */
-export type ReviewStatus =
-  | 'pending'
-  | 'claim_reviewed'
-  | 'claim_rejected'
-  | 'geo_reviewed'
-  | 'geo_rejected'
-  | 'approved'
-  | 'rejected';
+export type ReviewStatus = DomainReviewStatus;
 
 /**
  * 文章状态（兼容旧定义，7 值混合生成态+审核态）。

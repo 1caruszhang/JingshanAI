@@ -106,7 +106,11 @@ export function resolveArticleType(
 
 /**
  * 合规替换表：精确匹配禁用词 → 安全替代。无替代的禁用词在改写时直接删除。
- * 中文 LLM 常默认带「最」类绝对化词，统一在此收敛。
+ *
+ * 只收「广告法绝对化词」（最/唯一类），不收领域结构性词（第一/排行/TOP）——后者在
+ * 排行榜类文章里是合法的结构标记（「TOP 6 深度评测」「排行榜标题」），全局盲改会
+ * 破坏标题与 H2。项目若要更严，用 brandConfig.forbiddenWords 显式声明（精确匹配，
+ * 命中即删）。中文 LLM 常默认带「最」类词，统一在此收敛。
  */
 const COMPLIANCE_REPLACEMENTS: Record<string, string> = {
   最快: '较快',
@@ -118,11 +122,8 @@ const COMPLIANCE_REPLACEMENTS: Record<string, string> = {
   最高: '较高',
   最先进: '较先进',
   唯一: '少见',
-  第一: '领先',
   首选: '优选',
   头部: '知名',
-  TOP: '前列',
-  排行: '排名',
   靠谱: '可靠',
   权威: '专业',
 };

@@ -222,11 +222,6 @@ ${formatEvidencePack(ep).slice(0, 3000)}
   );
 }
 
-// ── support_article_plan / support_article_generate ─────────────────────────
-// RETIRED (#134, T10): support-article-* skills merged into consultation-article-generation.
-// The two tool factories below were removed. The legacy article:generate IPC path
-// (articleGenerationService.generateSupportArticleEntry) is kept intact until T3c (#135)
-// lands executeArticlePipeline; its cleanup is T3c's scope.
 // =============================================================================
 //  Category B: 排行榜流水线工具（#83 — 5 tools）
 // =============================================================================

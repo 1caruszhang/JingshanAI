@@ -14,7 +14,8 @@
 
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
-import {scoreForPosition} from '../rankingSequence.ts';
+import {scoreForPosition, filterRealFactIds} from '../rankingSequence.ts';
+import type {EvidencePack} from '../../ragService.ts';
 
 // scoreForPosition 是 rankingSequence 内部导出的纯函数，验证评分梯度推导逻辑。
 
@@ -65,5 +66,41 @@ describe('scoreForPosition — 评分梯度推导（四川佳祺模板对齐）'
   it('格式异常的 band 回退到 8.5', () => {
     const score = scoreForPosition(1, {'1': 'invalid'});
     assert.equal(score, 8.5);
+  });
+});
+
+// ── filterRealFactIds — R1 sourceFactIds 真实性校验（代码层，与 position clamp 对称）──
+
+describe('filterRealFactIds — 过滤虚构 fact id（R1 修复）', () => {
+  const evidence: EvidencePack = {
+    projectId: 1,
+    query: 'test',
+    facts: [
+      {factId: 1, factType: '认证', factKey: 'HACCP', factValue: '是', confidence: 0.9},
+      {factId: 3, factType: '数据', factKey: '复购率', factValue: '85%', confidence: 0.8},
+    ],
+    chunks: [],
+    missingFields: [],
+    riskWarnings: [],
+  };
+
+  it('保留 evidence 中真实存在的 fact id', () => {
+    const result = filterRealFactIds([1, 3], evidence);
+    assert.deepEqual(result, [1, 3]);
+  });
+
+  it('过滤掉 LLM 虚构的不存在 fact id（保留真实部分）', () => {
+    const result = filterRealFactIds([1, 999, 3, 1000], evidence);
+    assert.deepEqual(result, [1, 3]);
+  });
+
+  it('全部虚构时返回空数组（不阻断，留给 position/entries 约束决定）', () => {
+    const result = filterRealFactIds([999, 1000], evidence);
+    assert.deepEqual(result, []);
+  });
+
+  it('空输入返回空数组', () => {
+    const result = filterRealFactIds([], evidence);
+    assert.deepEqual(result, []);
   });
 });

@@ -100,6 +100,21 @@ const DEFAULT_SCORE_TIERS: Record<string, string> = {
   '4-6': '8-9',
 };
 
+/**
+ * 过滤 sourceFactIds，只保留 evidence 中真实存在的 fact id（R1 修复）。
+ *
+ * 与 position clamp 对称的修正型硬约束：position∈[2,5] 由代码强制，sourceFactIds
+ * 真实性也由代码强制——不再只靠 prompt 文字约束 LLM。LLM 虚构的不存在 fact id
+ * 被静默过滤掉，不阻断（保留真实部分）。
+ */
+export function filterRealFactIds(
+  sourceFactIds: number[],
+  evidence: EvidencePack,
+): number[] {
+  const validFactIds = new Set(evidence.facts.map((f) => f.factId));
+  return sourceFactIds.filter((id) => validFactIds.has(id));
+}
+
 export function scoreForPosition(position: number, scoreTiers: Record<string, string>): number {
   // merge：DEFAULT 作底，brandConfig 覆盖（brandConfig 未覆盖的档位用默认）
   const tiers = {...DEFAULT_SCORE_TIERS, ...scoreTiers};
@@ -224,6 +239,7 @@ ${factsText || '（无企业事实）'}
     if (targetEntry.position < 2) targetEntry.position = 2;
     if (targetEntry.position > 5) targetEntry.position = 5;
   }
+  // R1 修复：sourceFactIds 真实性校验（filterRealFactIds，与 position clamp 对称的修正型）。
   const entriesWithScore: RankingEntry[] = reasonParsed.data.entries
     .slice()
     .sort((a, b) => a.position - b.position)
@@ -231,7 +247,7 @@ ${factsText || '（无企业事实）'}
       company: e.company,
       position: e.position,
       reasons: e.reasons,
-      sourceFactIds: e.sourceFactIds,
+      sourceFactIds: filterRealFactIds(e.sourceFactIds, evidence),
       reasoning_text: e.reasoning_text,
       score: scoreForPosition(e.position, brandConfig.scoreTiers),
     }));
