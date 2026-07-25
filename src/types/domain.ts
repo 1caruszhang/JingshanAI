@@ -717,6 +717,10 @@ export interface AgentTask {
   failure_count: number;
   loop_count: number;
   max_loop_count: number;
+  /** #142/T2-a: 任务来源（agent / ipc / resumed），见迁移 029 */
+  origin: 'agent' | 'ipc' | 'resumed';
+  /** #142/T2-a: 父任务 id（子任务/恢复链预留，顶层任务为 null） */
+  parent_task_id: number | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;

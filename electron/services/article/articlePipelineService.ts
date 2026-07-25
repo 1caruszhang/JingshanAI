@@ -60,6 +60,12 @@ export interface ExecuteArticlePipelineInput {
   eventSummary?: string;
   /** SourceDiscoveryView 用户采纳的信源，写 article_artifacts_meta.source_recommendation。 */
   adoptedSources?: SourceRecommendation[];
+  /**
+   * #142/T2-a: 复用既存 agent_tasks.id（origin='agent' 的 CEO 派发任务）。
+   * 不传 → pipeline step 0 自建一行（origin='ipc', status='running'），
+   * 使 IPC 路径生成的文章在任务面板可见。
+   */
+  taskId?: number;
 }
 
 /** pipeline 输出，与旧 generateArticle/generateRankingArticleEntry 对齐。 */
@@ -292,6 +298,113 @@ function buildTypedUserPrompt(
   return lines.join('\n');
 }
 
+// ── #142/T2-a：task 生命周期 helpers ──────────────────────────────────────────
+//
+// 单独导出以便单元测试（参考 transitionArticle/safeTransition 的 db 注入 seam）。
+// executeArticlePipeline 按顺序调用这些 helper；每个 helper 对 DB 副作用隔离，
+// 防御性吞错——task 状态机失败绝不阻断/掩盖文章生成主流程。
+
+/**
+ * 步骤 0：ensure task。taskId 传了→ 复用（UPDATE current_objective/last_action，
+ * 不新建行）；taskId 没传→ 自建一行（origin='ipc', status='running'）。
+ *
+ * 返回新的 taskId（自建场景 = lastInsertRowid；DB 失败 → undefined，pipeline 继续）。
+ */
+export function ensurePipelineTask(
+  db: ReturnType<typeof getDb>,
+  input: ExecuteArticlePipelineInput,
+): number | undefined {
+  try {
+    if (input.taskId !== undefined) {
+      db.prepare(
+        `UPDATE agent_tasks SET current_objective = ?, last_action = ?, updated_at = datetime('now') WHERE id = ?`,
+      ).run(
+        `生成文章（${input.articleType}）：${input.targetQuestion.slice(0, 80)}`,
+        'pipeline_executeArticlePipeline',
+        input.taskId,
+      );
+      return input.taskId;
+    }
+    const result = db.prepare(
+      `INSERT INTO agent_tasks (
+         session_id, project_id, title, user_goal, status, origin,
+         current_objective, last_action, risk_level,
+         failure_count, loop_count, max_loop_count,
+         created_at, updated_at
+       ) VALUES (NULL, ?, ?, ?, 'running', 'ipc', ?, ?, 'low', 0, 0, 12, datetime('now'), datetime('now'))`,
+    ).run(
+      input.projectId,
+      `生成文章（${input.articleType}）：${input.targetQuestion.slice(0, 80)}`,
+      input.targetQuestion,
+      `生成文章（${input.articleType}）`,
+      'pipeline_executeArticlePipeline',
+    ) as {lastInsertRowid: number | bigint};
+    return Number(result.lastInsertRowid);
+  } catch (taskErr) {
+    console.warn('[executeArticlePipeline] ensure task failed, continuing without taskId:', taskErr);
+    return undefined;
+  }
+}
+
+/**
+ * 关键节点更新 last_action 进度（非结构化 free-text 标签）。taskId 缺省或 DB
+ * 失败都不影响 pipeline 主流程。
+ */
+export function updateTaskProgress(
+  db: ReturnType<typeof getDb>,
+  taskId: number | undefined,
+  lastAction: string,
+): void {
+  if (taskId === undefined) return;
+  try {
+    db.prepare(
+      `UPDATE agent_tasks SET last_action = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(lastAction, taskId);
+  } catch {
+    // 吞错：进度标签失败不阻断 pipeline
+  }
+}
+
+/**
+ * 步骤 8 成功：任务转 completed（mirror geoAgentDeepAgentRuntime:454-461）。
+ */
+export function completePipelineTask(
+  db: ReturnType<typeof getDb>,
+  taskId: number | undefined,
+): void {
+  if (taskId === undefined) return;
+  try {
+    db.prepare(
+      `UPDATE agent_tasks SET status = 'completed', current_objective = '文章生成完成',
+       last_action = 'pipeline_completed', completed_at = datetime('now'),
+       updated_at = datetime('now') WHERE id = ?`,
+    ).run(taskId);
+  } catch {
+    // task 状态更新失败不影响已生成的文章，吞错继续
+  }
+}
+
+/**
+ * 失败分支：任务转 failed（与 safeTransition 同样防御性吞错，绝不掩盖原始 throw）。
+ * current_objective 写失败原因（截断），便于任务面板排障。
+ */
+export function failPipelineTask(
+  db: ReturnType<typeof getDb>,
+  taskId: number | undefined,
+  err: unknown,
+): void {
+  if (taskId === undefined) return;
+  try {
+    const objective = err instanceof Error ? err.message.slice(0, 120) : 'pipeline 失败';
+    db.prepare(
+      `UPDATE agent_tasks SET status = 'failed', current_objective = ?,
+       updated_at = datetime('now') WHERE id = ?`,
+    ).run(objective, taskId);
+  } catch {
+    // 吞错：任务状态更新失败不掩盖原始 pipeline 错误
+  }
+}
+
 // ── 主入口：8 步确定性 pipeline ─────────────────────────────────────────────────
 
 /**
@@ -301,10 +414,21 @@ function buildTypedUserPrompt(
  *   - 合规（步骤 5）：静默改写，不阻断。
  *   - GEO（步骤 6）/ 字数（步骤 7）：软警告，不阻断、不重生成。
  *   - 步骤 1-4/8 抛错：safeTransition(→failed) 后重抛（调用方决定如何呈现）。
+ *
+ * #142/T2-a：步骤 0 ensure task——接受可选 taskId（复用 CEO 派发任务），
+ * 不传则自建一行 origin='ipc'。成功转 completed，失败转 failed，关键节点更新
+ * last_action。`dbOverride` 是测试 seam（参考 transitionArticle 的 db 参数），
+ * 生产路径用默认 getDb()。
  */
 export async function executeArticlePipeline(
   input: ExecuteArticlePipelineInput,
+  dbOverride?: ReturnType<typeof getDb>,
 ): Promise<GenerateArticleResult> {
+  const db = dbOverride ?? getDb();
+
+  // 步骤 0：ensure task（#142/T2-a）
+  const taskId = ensurePipelineTask(db, input);
+
   // 步骤 1：装配上下文
   const project = getProject(input.projectId);
   if (!project) throw new Error(`Project ${input.projectId} not found`);
@@ -320,6 +444,7 @@ export async function executeArticlePipeline(
   const brandConfig = assembleBrandConfig(input.projectId);
 
   // 步骤 3：创建占位 artifact（status='generating'，保证失败可转 failed）
+  //   #142/T2-a：携带 taskId → agent_artifacts.task_id 关联任务面板
   const placeholder = createArticle({
     projectId: input.projectId,
     strategy: input.articleType === 'ranking' ? 'ranking_article' : 'support_article',
@@ -328,11 +453,13 @@ export async function executeArticlePipeline(
     title: input.title?.trim() || '生成中...',
     content: '',
     status: 'generating',
+    taskId,
   });
   const artifactId = placeholder.artifact.id;
 
   try {
     // 步骤 4：类型分流生成（唯一 LLM）
+    updateTaskProgress(db, taskId, 'pipeline_generate_article');
     const gen = await generateByType(input.articleType, {
       projectId: input.projectId,
       projectName: project.name,
@@ -345,6 +472,7 @@ export async function executeArticlePipeline(
     });
 
     // 步骤 5：合规校验（静默改写）
+    updateTaskProgress(db, taskId, 'pipeline_compliance_check');
     const compliance = checkCompliance(gen.content, brandConfig.forbiddenWords);
 
     // 步骤 6：GEO 校验（软警告）
@@ -396,6 +524,9 @@ export async function executeArticlePipeline(
     // 抽 claim
     await parseClaims(artifactId);
 
+    // #142/T2-a：成功转 completed
+    completePipelineTask(db, taskId);
+
     return {
       artifact: getArtifactById(artifactId)!,
       meta: getArticleMetaByArtifactId(artifactId)!,
@@ -404,6 +535,8 @@ export async function executeArticlePipeline(
   } catch (err) {
     // 失败分支：转 failed（safeTransition 吞错，不掩盖原始错误）
     safeTransition(artifactId, {status: 'failed'}, {trigger: 'pipeline_error'});
+    // #142/T2-a：任务转 failed（防御性吞错，绝不掩盖原始 throw）
+    failPipelineTask(db, taskId, err);
     throw err;
   }
 }
