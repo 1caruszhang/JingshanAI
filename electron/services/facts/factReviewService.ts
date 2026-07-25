@@ -1,3 +1,4 @@
+import {INFER_BLOCKED_FACT_TYPES} from '@/types/domain';
 import type {EnterpriseFact, FactStatus} from '@/types/domain';
 import {
   getFactById,
@@ -9,7 +10,6 @@ import {
 } from './factRepository.ts';
 import {normalizeFactType, normalizeFactValue} from './factNormalizationService.ts';
 import {FACT_EXTRACTION_PROMPT_VERSION} from './factPromptBuilder.ts';
-import {INFER_BLOCKED_FACT_TYPES} from './factTypes.ts';
 
 export interface ReviewOptions {
   reviewerNote?: string;
@@ -48,7 +48,7 @@ export function confirmFacts(
     // via modifyAndConfirm, which rewrites the value from human judgment.
     // Enforced here (backend, authoritative) so a direct IPC call can't bypass
     // the renderer-side button disable. doc/inferred_facts_design.md §5.
-    if (fact.evidence_tier === 'inferred' && INFER_BLOCKED_FACT_TYPES.has(fact.fact_type as never)) {
+    if (fact.evidence_tier === 'inferred' && INFER_BLOCKED_FACT_TYPES.has(fact.fact_type)) {
       warnings.push(
         `事实 ${id}（${fact.fact_type}）为推断类高风险内容，需编辑核实后才能确认`,
       );

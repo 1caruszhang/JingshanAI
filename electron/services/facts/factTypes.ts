@@ -1,4 +1,3 @@
-import {INFER_BLOCKED_FACT_TYPES as SHARED_INFER_BLOCKED} from '@/types/domain';
 import type {EvidenceTier, ExtractedFactCandidate} from '@/types/domain';
 
 export const FACT_TYPES = [
@@ -49,13 +48,6 @@ export const EVIDENCE_TIER_CONFIDENCE_BAND: Record<EvidenceTier, {min: number; m
 
 /** Minimum confidence floor (any tier). Below this a fact is discarded. */
 export const MIN_FACT_CONFIDENCE = 0.3;
-
-/**
- * Re-exported from the shared domain module so backend and renderer reference a
- * single source of truth (the canonical set lives in src/types/domain.ts).
- * Narrowed to ReadonlySet<FactType> for backend type-safety.
- */
-export const INFER_BLOCKED_FACT_TYPES = SHARED_INFER_BLOCKED as ReadonlySet<FactType>;
 
 export const EVIDENCE_TIER_LABELS: Record<EvidenceTier, string> = {
   verbatim: '原文',
