@@ -16,7 +16,9 @@ export interface RankingThemeSelectionOutput {
 
 const OutputSchema = z.object({
   theme: z.string().min(1),
-  competitorCount: z.number().int().min(2).max(10),
+  // competitorCount 区间由 validate 层 clamp 到 [2,10]（修正型），故 Zod 只校验
+  // 是正整数（min 1），把 >10 的越界值留给 validate 静默修正而非拒绝。
+  competitorCount: z.number().int().min(1),
   rankingDimensions: z.array(z.string().min(1)).min(2),
 });
 
@@ -68,7 +70,7 @@ ${formatEvidence(input.evidencePack)}
     throw new Error('排行榜主题选择模型返回了非法 JSON');
   }
 
-  return OutputSchema.parse(parsed);
+  return OutputSchema.parse(parsed) as RankingThemeSelectionOutput;
 }
 
 function safeParseJson(text: string): unknown {
@@ -78,4 +80,68 @@ function safeParseJson(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+// ── md-driven validate layer (T11 / #140) ───────────────────────────────────
+//
+// ranking-theme-selection 的硬约束见 SKILL.md。本 validate 是 runtime 强制层
+// （mdDrivenRunner 调用），负责：
+//   1. JSON parse（含 ```json fence 剥离）— 拒绝型
+//   2. Zod safeParse — theme 必填、competitorCount 2-10 整数、
+//      rankingDimensions ≥2 条非空 = 拒绝型
+//
+// 修正型：competitorCount 越界 clamp 到 [2,10]（对齐 SKILL.md outputSchema 区间）。
+//
+// 与 ranking-article-generation / review / consultation 的 validate 范式 1:1 对齐
+// （T11 统一 4 类文章 skill 形态）。本 skill 是 T3a 确定性子序列的中间类型
+// （第 1 步：主题选择），不是 self-contained 文章 skill，故无 scripts/references——
+// 只补 validate 层。
+
+export type ValidationResult =
+  | {ok: true; data: RankingThemeSelectionOutput}
+  | {ok: false; errors: string[]};
+
+export interface ValidationContext {
+  evidencePack?: EvidencePack;
+}
+
+/**
+ * 校验 ranking-theme-selection 的 LLM 原始输出。
+ *
+ * 硬约束分型：
+ *  - 修正型：competitorCount 越界静默 clamp 到 [2,10]。
+ *  - 拒绝型：JSON parse 失败、Zod 失败（theme 缺失、competitorCount 非整数、
+ *    rankingDimensions <2 条）→ ok:false。
+ *
+ * 接受 JSON 字符串（含 ```json fence）、或已解析对象。
+ */
+export async function validate(
+  rawOutput: string | unknown,
+  _ctx?: ValidationContext,
+): Promise<ValidationResult> {
+  let parsed: unknown = rawOutput;
+  if (typeof rawOutput === 'string') {
+    parsed = safeParseJson(rawOutput);
+    if (parsed === null) {
+      return {ok: false, errors: ['JSON parse failed: invalid JSON']};
+    }
+  }
+
+  const result = OutputSchema.safeParse(parsed);
+  if (!result.success) {
+    return {
+      ok: false,
+      errors: result.error.issues.map(
+        (i) => `${i.path.join('.')}: ${i.message}`,
+      ),
+    };
+  }
+
+  const data = result.data as RankingThemeSelectionOutput;
+
+  // competitorCount 越界 clamp（修正型，静默）——Zod 已限 [2,10]，此处幂等保险。
+  if (data.competitorCount < 2) data.competitorCount = 2;
+  else if (data.competitorCount > 10) data.competitorCount = 10;
+
+  return {ok: true, data};
 }

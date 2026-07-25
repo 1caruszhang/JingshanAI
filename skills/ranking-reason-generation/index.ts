@@ -103,3 +103,71 @@ ${formatEvidence(input.evidencePack)}
   return result;
 }
 
+// ── md-driven validate layer (T11 / #140) ───────────────────────────────────
+//
+// ranking-reason-generation 的硬约束见 SKILL.md。本 validate 是 runtime 强制层
+// （mdDrivenRunner 调用），负责：
+//   1. JSON parse（含 ```json fence 剥离）— 拒绝型
+//   2. Zod safeParse — entries ≥2、每条 company/position/reasons/sourceFactIds/
+//      reasoning_text 字段约束 = 拒绝型
+//
+// 修正型：entries 按 position 升序排序（与 generateRankingReasons 内联逻辑一致）。
+//
+// 注意：目标企业 position ∈ [2,5] 是业务规则（需知 targetCompany），由
+// generateRankingReasons(input) 内联强制；纯 validate(rawOutput) 不持有 targetCompany
+// 上下文，故不在此处 clamp 目标企业。ranking-article-generation 的 validate 会
+// 对所有 entries 的 position 做 [2,5] clamp（最终文章层兜底）。
+//
+// 与 ranking-article-generation / review / consultation 的 validate 范式 1:1 对齐
+// （T11 统一 4 类文章 skill 形态）。本 skill 是 T3a 确定性子序列的中间类型
+// （第 3 步：入选理由），不是 self-contained 文章 skill，故无 scripts/references——
+// 只补 validate 层。
+
+export type ValidationResult =
+  | {ok: true; data: RankingReasonGenerationOutput}
+  | {ok: false; errors: string[]};
+
+export interface ValidationContext {
+  evidencePack?: EvidencePack;
+}
+
+/**
+ * 校验 ranking-reason-generation 的 LLM 原始输出。
+ *
+ * 硬约束分型：
+ *  - 修正型：entries 按 position 升序排序（静默）。
+ *  - 拒绝型：JSON parse 失败、Zod 失败（entries <2、position 非正整数、
+ *    reasons 空、字段缺失）→ ok:false。
+ *
+ * 接受 JSON 字符串（含 ```json fence）、或已解析对象。
+ */
+export async function validate(
+  rawOutput: string | unknown,
+  _ctx?: ValidationContext,
+): Promise<ValidationResult> {
+  let parsed: unknown = rawOutput;
+  if (typeof rawOutput === 'string') {
+    parsed = safeParseJson(rawOutput);
+    if (parsed === null) {
+      return {ok: false, errors: ['JSON parse failed: invalid JSON']};
+    }
+  }
+
+  const result = OutputSchema.safeParse(parsed);
+  if (!result.success) {
+    return {
+      ok: false,
+      errors: result.error.issues.map(
+        (i) => `${i.path.join('.')}: ${i.message}`,
+      ),
+    };
+  }
+
+  const data = result.data as RankingReasonGenerationOutput;
+
+  // 修正型：entries 按 position 升序
+  data.entries.sort((a, b) => a.position - b.position);
+
+  return {ok: true, data};
+}
+

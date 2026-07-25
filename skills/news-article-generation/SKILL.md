@@ -81,6 +81,7 @@ JSON 对象：
 - `llm`：调用大模型填充导语 5W1H 与主体正文，`responseFormat: json_object`。
 - 副作用工具（createArticle / finalizeArticle / parseClaims）由 pipeline 代码确定性强制执行，不在本 skill 声明（详见 T3a resolution）。
 - 确定性骨架可通过 `scripts/generate_content.ts` 的 `generateNewsDraft()` 渲染，用于 fixture 与 baseline 对照。
+- **validate 层**（`index.ts`）：JSON parse → Zod（title/content/confidence 必填 + 置信度区间），失败即拒绝型；合规/GEO/字数不在本层强制（交 pipeline 步骤 5/6/7 软处理）。形态与 review / consultation 的 `index.ts` 1:1 对齐（T11 / #140 统一）。
 
 ### 配套资料（下沉 references/）
 
