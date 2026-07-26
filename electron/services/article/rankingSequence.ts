@@ -18,8 +18,13 @@
 
 import {z} from 'zod';
 import {callSkillLlm} from '../agent/skillLlm.ts';
+import {normalizeThemeOutput} from '../../../skills/ranking-theme-selection/index.ts';
 import type {BrandConfig} from '@/types/domain';
 import type {EvidencePack} from '../ragService.ts';
+
+// normalizeThemeOutput 复用 skill 层 helper（与 ThemeSchema 对称保护），保持单一
+// 来源（#150）。本地 re-export 便于单测就近 import。
+export {normalizeThemeOutput};
 
 /** 排行榜主题（步骤 1 产出）。 */
 type ThemeResult = z.infer<typeof ThemeSchema>;
@@ -182,7 +187,9 @@ ${factsText || '（无企业事实）'}
 
 请输出 JSON：{"theme":"排行榜主题","competitorCount":3,"rankingDimensions":["维度1","维度2","维度3"]}`,
   });
-  const themeParsed = ThemeSchema.safeParse(themeRaw);
+  // 修正型：LLM 偶尔返回 `[{theme,...}]`，normalizeThemeOutput 解包成裸对象
+  // 再过 Zod（#147-finding / #150）。
+  const themeParsed = ThemeSchema.safeParse(normalizeThemeOutput(themeRaw));
   if (!themeParsed.success) {
     throw new Error(`ranking 步骤 1（主题选择）校验失败：${themeParsed.error.issues.map((i) => i.path.join('.') + ': ' + i.message).join('; ')}`);
   }

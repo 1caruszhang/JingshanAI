@@ -94,22 +94,19 @@ export default function ArticleGenerationView() {
     setLoading(true);
     setError(null);
     try {
-      if (strategy === 'ranking_article') {
-        await articleService.generateRanking({
-          projectId: currentProject.id,
-          competitors,
-          targetQuestion: effectiveQuestion.trim() || defaultQuestion,
-        });
-      } else {
-        await articleService.generate({
-          projectId: currentProject.id,
-          strategy: 'support_article' as const,
-          supportArticleType: supportType,
-          targetQuestion: effectiveQuestion.trim() || defaultQuestion,
-          title: selectedTitle || undefined,
-          adoptedSources: adoptedSources.length > 0 ? adoptedSources : undefined,
-        });
-      }
+      // GEOFlow 收敛入口（Phase C）：统一走 pipeline:run。
+      // 映射：ranking_article → articleType 'ranking'；support_article（任意 supportType）
+      // → articleType 'consultation'（最接近"支持性内容"的 pipeline 体裁）。
+      // supportType（enterprise_profile 等）作为富字段保留，pipeline 内部不强制使用。
+      const articleType = strategy === 'ranking_article' ? 'ranking' : 'consultation';
+      await articleService.pipelineRun({
+        projectId: currentProject.id,
+        articleType,
+        targetQuestion: effectiveQuestion.trim() || defaultQuestion,
+        title: selectedTitle || undefined,
+        competitors: strategy === 'ranking_article' ? competitors : undefined,
+        adoptedSources: adoptedSources.length > 0 ? adoptedSources : undefined,
+      });
       navigateTo('drafts');
     } catch (err) {
       console.error('Article generation failed:', err);

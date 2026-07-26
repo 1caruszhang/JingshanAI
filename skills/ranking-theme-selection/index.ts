@@ -22,6 +22,32 @@ const OutputSchema = z.object({
   rankingDimensions: z.array(z.string().min(1)).min(2),
 });
 
+/**
+ * 修正型：LLM 偶尔把主题对象包成单元素数组返回（如
+ * `[{theme, competitorCount, rankingDimensions}]`），导致 `z.object` 直接判
+ * `Expected object, received array`（#147-finding）。本 helper 在 Zod 解析前
+ * 把这种单元素数组解包成裸对象，对齐 schema 与 LLM 实际输出格式。
+ *
+ * 适配规则（保守，不静默吞垃圾）：
+ *  - 裸对象（非数组）→ 原样返回（fast-path）。
+ *  - 长度=1 的数组，且其首元素是含 `theme` 字段的对象 → 返回该首元素。
+ *  - 其余（空数组、≥2 元素、首元素非对象/无 theme）→ 原样返回，交给 Zod
+ *    以清晰错误拒绝（不静默 accept）。
+ */
+export function normalizeThemeOutput(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  if (raw.length !== 1) return raw;
+  const first = raw[0];
+  if (
+    first !== null &&
+    typeof first === 'object' &&
+    'theme' in (first as Record<string, unknown>)
+  ) {
+    return first;
+  }
+  return raw;
+}
+
 const SYSTEM_PROMPT = `你是企业 GEO 排行榜内容策划师。基于目标问题与企业信息，确定最合适的排行榜主题与评选维度。
 
 要求：
@@ -70,7 +96,8 @@ ${formatEvidence(input.evidencePack)}
     throw new Error('排行榜主题选择模型返回了非法 JSON');
   }
 
-  return OutputSchema.parse(parsed) as RankingThemeSelectionOutput;
+  // 修正型：LLM 偶尔返回 `[{theme,...}]`，normalize 后再过 Zod（#147-finding / #150）。
+  return OutputSchema.parse(normalizeThemeOutput(parsed)) as RankingThemeSelectionOutput;
 }
 
 function safeParseJson(text: string): unknown {
@@ -127,7 +154,8 @@ export async function validate(
     }
   }
 
-  const result = OutputSchema.safeParse(parsed);
+  // 修正型：LLM 偶尔返回 `[{theme,...}]`，normalize 后再过 Zod（#147-finding / #150）。
+  const result = OutputSchema.safeParse(normalizeThemeOutput(parsed));
   if (!result.success) {
     return {
       ok: false,

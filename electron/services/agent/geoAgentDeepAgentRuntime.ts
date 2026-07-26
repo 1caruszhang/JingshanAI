@@ -119,6 +119,10 @@ function loadCeoSystemPrompt(): string {
  *   - interrupt：捕获 GraphInterrupt，存 interrupt_data_json，实时推送 Renderer 审批卡片
  *
  * 仍写入 agent_tasks 表以保持与 Renderer 的契约兼容。
+ *
+ * @deprecated Phase C：聊天框 article 意图已改走 pipeline:run（确定性 pipeline），
+ * 不再经此函数。本函数仍服务于 qa/query 意图（暂未瘦身），待 Phase D 评估是否
+ * 完全退役或改造为轻量 chat 路径。
  */
 export async function runDeepAgentTask(
   userGoal: string,
@@ -400,10 +404,9 @@ export async function runDeepAgentTask(
           },
         ];
         const summaryResp = await model.invoke(summaryPrompt);
-        replyText =
-          typeof summaryResp.content === 'string'
-            ? summaryResp.content.trim()
-            : '任务已完成。';
+        // #147-finding / #151: 同 replyText 提取——DeepSeek thinking 模式下
+        // summaryResp.content 是 blocks 数组，走 extractTextContent。
+        replyText = extractTextContent(summaryResp.content).trim() || '任务已完成。';
         console.log(
           `[geoAgentDeepAgentRuntime] task ${taskId} fallback summary generated (${replyText.length} chars)`,
         );

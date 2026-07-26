@@ -294,3 +294,153 @@ describe('route() articleType 透传 (#144)', () => {
     }
   });
 });
+
+// ── #147-finding: semanticMatch 对空/异常 LLM 响应的健壮兜底 ────────────────────
+//
+// Ticket #149: 修 intentRouter 对空/异常 LLM 响应无兜底。旧实现对
+// `JSON.parse(response.content)` 直接抛 SyntaxError 后走裸 console.warn + 静默
+// fallback，#147 harness 跑 4 类文章全部触发该 warning。新实现分类处理：
+// 空 content / 非 JSON / JSON 无 intent / LLM 调用失败，各自打明确日志。
+//
+// 以下用例注入 mock chatFn 覆盖三种输入（空/非 JSON/合法 JSON）以及 LLM 调用
+// 抛错的情况，断言路由结果与日志前缀。
+
+describe('route() #147-finding — semanticMatch 健壮兜底', () => {
+  // 一条不含任何 SKILL_ROUTES 关键词的合成消息，确保不触发 Tier 1 短语匹配，
+  // 从而走到 Tier 2 semanticMatch。已核对 25 条 route 的 keywords 均无重叠。
+  const noPhraseMessage = 'xyzzy random query flibbertigibbet';
+
+  /** 捕获 console.warn 调用，返回 [calls, restore]。 */
+  function captureWarn(): [string[], () => void] {
+    const original = console.warn;
+    const calls: string[] = [];
+    console.warn = (m: unknown, ...rest: unknown[]) => {
+      calls.push([String(m), ...rest.map((r) => String(r))].join(' '));
+    };
+    return [calls, () => {
+      console.warn = original;
+    }];
+  }
+
+  it('空 content：chatFn 返回 {content:""} → fallback，不抛、打 empty content 日志（含 raw 片段）', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => ({content: ''});
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      if (result.type === 'fallback') {
+        assert.equal(result.mode, 'status_diagnosis');
+      }
+      // 明确日志包含 'empty content' + 原始响应片段（即使是空串也打 raw snippet），
+      // 且不含旧的泛化 'falling back' 文案前缀。
+      const joined = calls.join('\n');
+      assert.match(joined, /empty content/, '应打 empty content 分类日志');
+      assert.match(joined, /raw snippet/, '应包含原始响应片段（raw snippet）');
+      assert.doesNotMatch(joined, /semantic match failed, falling back/);
+    } finally {
+      restore();
+    }
+  });
+
+  it('仅空白 content：chatFn 返回 {content:"   \\n  "} → fallback，打 empty content 日志（含 raw 片段）', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => ({content: '   \n  '});
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      const joined = calls.join('\n');
+      assert.match(joined, /empty content/);
+      // 空白被 trim 后仍应作为 raw snippet 打出来（JSON.stringify 让空白可见）。
+      assert.match(joined, /raw snippet/);
+    } finally {
+      restore();
+    }
+  });
+
+  it('非 JSON content：chatFn 返回自然语言 → fallback，日志含原始片段', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => ({content: 'sorry, I cannot help with that'});
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      const joined = calls.join('\n');
+      assert.match(joined, /non-JSON content/i);
+      assert.ok(joined.includes('sorry, I cannot help'), '日志应包含原始响应片段');
+    } finally {
+      restore();
+    }
+  });
+
+  it('JSON 缺 intent 字段：chatFn 返回 {confidence:0.9} → fallback，日志提到 usable intent', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => ({content: JSON.stringify({confidence: 0.9})});
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      assert.match(calls.join('\n'), /without usable intent/);
+    } finally {
+      restore();
+    }
+  });
+
+  it('合法 JSON 匹配（happy path）：chatFn 返回 fact.extract@0.8 → skill 路由', async () => {
+    // fact.extract 是 service kind；skillName === 'fact.extract'。
+    const chatFn: ChatFn = async () => ({
+      content: JSON.stringify({intent: 'fact.extract', confidence: 0.8}),
+    });
+    const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+    assert.equal(result.type, 'skill');
+    if (result.type !== 'skill') return;
+    assert.equal(result.skillName, 'fact.extract');
+    assert.equal(result.kind, 'service');
+  });
+
+  it('```json fence 包裹的 JSON：safeParseJson 剥围栏后正常解析 → skill 路由', async () => {
+    const chatFn: ChatFn = async () => ({
+      content: '```json\n{"intent":"fact.extract","confidence":0.8}\n```',
+    });
+    const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+    assert.equal(result.type, 'skill');
+    if (result.type !== 'skill') return;
+    assert.equal(result.skillName, 'fact.extract');
+  });
+
+  it('chatFn 抛错（无 response body）：fallback，日志带 LLM call failed 前缀、错误消息与 response snippet 占位', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => {
+        throw new Error('upstream timeout');
+      };
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      const joined = calls.join('\n');
+      assert.match(joined, /LLM call failed/);
+      assert.ok(joined.includes('upstream timeout'), '日志应包含原始错误消息');
+      assert.match(joined, /response snippet/, '应包含 response snippet 字段');
+      assert.match(joined, /no response body on error/, '无 response body 时打占位文本');
+    } finally {
+      restore();
+    }
+  });
+
+  it('chatFn 抛错且 err 带 response.content：fallback，日志 response snippet 取自 err.response.content', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => {
+        const err = new Error('upstream 500');
+        // 模拟部分 SDK 错误把上游响应体挂在 err.response.content 上。
+        (err as Error & {response?: {content?: unknown}}).response = {
+          content: '{"error":"rate limited","retry_after":30}',
+        };
+        throw err;
+      };
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      const joined = calls.join('\n');
+      assert.match(joined, /LLM call failed/);
+      assert.ok(joined.includes('rate limited'), 'response snippet 应取自 err.response.content');
+    } finally {
+      restore();
+    }
+  });
+});

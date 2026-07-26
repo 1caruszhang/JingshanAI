@@ -103,6 +103,18 @@ describe('transitionArticle — 生成链（status）', () => {
       InvalidTransitionError,
     );
   });
+
+  // #147-finding / #151: pipeline 曾因 finalizeArticleAfterGeneration 先裸 UPDATE
+  // status='draft' 再调 transitionArticle({status:'draft'}) 而 4 类全挂——artifact 已
+  // 在 draft|pending 态，再次 {status:'draft'} 是无变化的非法转换。锁定此禁令，倒逼
+  // finalize 不碰 status、只由 transitionArticle 单点改态。
+  it('draft|pending → draft|pending 非法（status 无变化，禁止 no-op 转换）', () => {
+    const db = makeDb({status: 'draft', review_status: 'pending', project_id: 1});
+    assert.throws(
+      () => transitionArticle(1, {status: 'draft'}, {trigger: 'worker_generation'}, db),
+      InvalidTransitionError,
+    );
+  });
 });
 
 // ── 审核链（review_status）─────────────────────────────────────────────────────

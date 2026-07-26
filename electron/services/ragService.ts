@@ -4,6 +4,14 @@ import {chat} from './llmService.ts';
 import {getDb} from '../db/connection.ts';
 import {getMissingFieldsAndWarnings} from './facts/pendingFactReviewService.ts';
 import {loadPrompt} from '../prompts/loader.ts';
+// GEOFlow 混合检索移植（Phase B.2）：评分权重 + 治理排除 + 冲突仲裁。
+import {
+  scoreCandidate,
+  rankAndResolve,
+  type ScoreInput,
+} from './geoflow/retrieval/hybridRetrieval.ts';
+import {governAndResolve} from './geoflow/retrieval/conflictResolution.ts';
+import {tokenize as tokenizeCjk} from './geoflow/risk/tokenizer.ts';
 
 export interface RagSource {
   chunkId: number;
@@ -29,6 +37,10 @@ export interface EvidenceChunk extends RagSource {
   keywordScore: number;
   qualityScore: number;
   combinedScore: number;
+  /** GEOFlow Phase B.2：标题分（query tokens 在 entry_title 的命中率）。可选，老调用方不读。 */
+  titleScore?: number;
+  /** GEOFlow Phase B.2：治理分（review_status/source/effective_date/risk_level 加权）。可选。 */
+  metadataScore?: number;
 }
 
 export interface EvidencePack {
@@ -60,12 +72,6 @@ function overlapScore(text: string, tokens: string[]): number {
   const normalized = text.toLowerCase();
   const hits = tokens.filter((t) => normalized.includes(t)).length;
   return hits / tokens.length;
-}
-
-function qualityWeight(score: number): number {
-  if (score >= 0.6) return 1;
-  if (score >= 0.3) return 0.6;
-  return 0;
 }
 
 export async function buildEvidencePack(
@@ -203,19 +209,46 @@ export async function buildEvidencePack(
     }
   }
 
-  // 4. 重排
-  const scored = Array.from(ftsCandidates.values()).map((c) => {
+  // 4. 重排（GEOFlow Phase B.2：混合评分 0.45/0.35/0.12/0.08 + 治理排除 + 冲突仲裁）
+  //
+  // 旧评分：vectorScore*0.45 + keywordScore*0.35 + ftsBoost*0.1 + qualityWeight*0.1
+  // 新评分：vectorScore*0.45 + lexicalScore*0.35 + titleScore*0.12 + metadataScore*0.08
+  //
+  // 增量：
+  //   - titleScore：query tokens 在 entry_title 的命中率（GEOFlow 权重 0.12，替代旧 ftsBoost 0.1）
+  //   - metadataScore：治理权重（JingShanAI KB 暂无 effective_date/risk_level 列，主要贡献是
+  //     source_name 非空 +0.18，其余接近默认。保留接口为未来 KB schema 扩展铺路）
+  //   - 冲突仲裁：同主题多 chunk 有 effective_date 分歧时挑胜者（JingShanAI 暂无日期 → 不触发，
+  //     全部保留。逻辑就位，未来 KB 加日期列即生效）
+  //
+  // EvidenceChunk 接口不变（combinedScore 仍是综合分），新增 titleScore/metadataScore 可选字段。
+  const queryTokens = tokenizeCjk(query);
+  const scoreInputs: ScoreInput[] = Array.from(ftsCandidates.values()).map((c) => {
     const vectorScore = c.vectorDistance != null ? 1 / (1 + c.vectorDistance) : 0;
-    const ftsBoost =
-      c.ftsRank != null ? 1 / (1 + Math.abs(c.ftsRank)) : 0;
-    const qWeight = qualityWeight(c.qualityScore);
-    const combined =
-      vectorScore * 0.45 + c.keywordScore * 0.35 + ftsBoost * 0.1 + qWeight * 0.1;
-    return {...c, combinedScore: combined};
+    return {
+      chunkId: c.chunkId,
+      chunkIndex: c.chunkIndex,
+      content: c.chunkText,
+      title: c.entryTitle,
+      sourceName: c.sourceType ?? undefined,
+      vectorScore,
+    };
   });
 
-  scored.sort((a, b) => b.combinedScore - a.combinedScore);
-  const chunks = scored.slice(0, topK);
+  // 用 GEOFlow 评分函数（内部已做治理排除 + 冲突仲裁）
+  const resolved = rankAndResolve(scoreInputs, query, Math.max(topK * 4, 20));
+
+  // 映射回 EvidenceChunk（保留老字段语义：keywordScore/qualityScore/combinedScore）
+  const chunks: EvidenceChunk[] = resolved.slice(0, topK).map((r) => {
+    const base = ftsCandidates.get(r.chunkId)!;
+    return {
+      ...base,
+      keywordScore: r.keywordScore,
+      titleScore: r.titleScore,
+      metadataScore: r.metadataScore,
+      combinedScore: r.score,
+    };
+  });
 
   return {
     projectId,

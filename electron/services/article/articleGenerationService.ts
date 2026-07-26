@@ -13,6 +13,7 @@ import {
   saveSourceRecommendation,
 } from './articleRepository.ts';
 import {parseClaims} from './claimParsingService.ts';
+import {transitionArticle} from './articleWorkflowService.ts';
 import {executeArticlePipeline} from './articlePipelineService.ts';
 import type {ArticleStrategy, SupportArticleType} from './articleTypes.ts';
 import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, RankingArticleParams, SourceRecommendation} from '@/types/domain';
@@ -157,8 +158,10 @@ export async function generateArticle(
 
     const title = input.title?.trim() || skillOutput.title;
 
-    // 更新内容和标题，status = 'draft'
+    // 更新内容和标题；status 由 transitionArticle 单点改态（#147-finding / #151：
+    // finalize 不再裸 UPDATE status，transitionArticle 事务内同步 meta.status）。
     finalizeArticleAfterGeneration(artifactId, title, skillOutput.content);
+    transitionArticle(artifactId, {status: 'draft'}, {trigger: 'worker_generation'});
 
     // 持久化采用的信源到 article_artifacts_meta.source_recommendation
     if (input.adoptedSources && input.adoptedSources.length > 0) {

@@ -4,8 +4,8 @@
  * draftService pattern so components depend on a service rather than the raw
  * IPC surface.
  */
-import {articleApi, draftApi} from '../lib/electron-api';
-import type {SourceRecommendation} from '../types/domain';
+import {articleApi, draftApi, pipelineApi} from '../lib/electron-api';
+import type {ArticleType, SourceRecommendation} from '../types/domain';
 
 export interface GenerateArticleParams {
   projectId: number;
@@ -17,12 +17,32 @@ export interface GenerateArticleParams {
 }
 
 export const articleService = {
+  /** @deprecated Phase C：改用 articleService.pipelineRun。保留待 Phase D 清理。 */
   async generate(params: GenerateArticleParams) {
     return articleApi.generate(params);
   },
 
+  /** @deprecated Phase C：改用 articleService.pipelineRun。保留待 Phase D 清理。 */
   async generateRanking(params: Parameters<typeof articleApi.generateRanking>[0]) {
     return articleApi.generateRanking(params);
+  },
+
+  /**
+   * GEOFlow 收敛入口（Phase C）：统一确定性 pipeline。
+   * 聊天框命中文章意图 + Dashboard 生成按钮都走这里。
+   * 老的 generate/generateRanking 保留标 @deprecated，待 Phase D 删除。
+   */
+  async pipelineRun(params: {
+    projectId: number;
+    articleType: ArticleType;
+    targetQuestion: string;
+    title?: string;
+    competitors?: string[];
+    eventSummary?: string;
+    adoptedSources?: SourceRecommendation[];
+    taskId?: number;
+  }) {
+    return pipelineApi.run(params);
   },
 
   async list(projectId: number) {

@@ -8,7 +8,31 @@ export const DbQuerySchema = z.object({
 export const DbExecSchema = z.object({
   sql: z.string().min(1),
   params: z.array(z.unknown()).optional(),
-});
+}).refine(
+  (data) => !SQL_DANGEROUS_RE.test(data.sql),
+  (data) => ({
+    message: `db:exec 拒绝危险 SQL（含 DROP/ATTACH/DETACH/PRAGMA/VACUUM/REINDEX）：${data.sql.slice(0, 80)}`,
+  }),
+);
+
+/**
+ * db:exec 危险 SQL 关键字黑名单。
+ *
+ * 拦截会破坏数据库结构或绕过应用层的状态机/权限的语句：
+ *   - DROP / DROP TABLE / DROP INDEX：删表删库
+ *   - ATTACH / DETACH：挂载外部数据库（可绕过文件系统隔离）
+ *   - PRAGMA（非读）：PRAGMA writable_schema=1 等可破坏 schema 元数据
+ *     —— 注意：PRAGMA 也有读用法（如 PRAGMA table_info），但 db:exec 是写通道，
+ *        读 PRAGMA 应走 db:query；这里全拦，读场景用 db:query。
+ *   - VACUUM / REINDEX：重写整个数据库文件，桌面端单进程无必要经 IPC 触发
+ *
+ * 允许：INSERT / UPDATE / DELETE / SELECT / CREATE / ALTER / BEGIN / COMMIT / SAVEPOINT。
+ *
+ * 检测方式：在 SQL 字符串里匹配这些关键字（大小写不敏感，词边界）。
+ * 这是纵深防御，不是安全边界——renderer 仍有其他写路径（IPC service），
+ * 但本黑名单堵住了"裸 SQL 随便 DROP"的最大后门。
+ */
+const SQL_DANGEROUS_RE = /\b(DROP\s+|ATTACH\s+|DETACH\s+|PRAGMA\s+|VACUUM|REINDEX)\b/i;
 
 export type DbExecInput = z.infer<typeof DbExecSchema>;
 
@@ -327,6 +351,23 @@ export const ArticleGenerateRankingSchema = z.object({
   projectId: z.number().int().positive(),
   competitors: z.array(z.string()),
   targetQuestion: z.string().min(1),
+});
+
+/**
+ * GEOFlow 收敛入口（Phase C）：pipeline:run 的 Zod schema。
+ *
+ * articleType 必填且限 4 值枚举（与 domain.ts ArticleType 对齐），杜绝老入口
+ * supportArticleType 自由字符串的校验空洞。其余字段可选。
+ */
+export const PipelineRunSchema = z.object({
+  projectId: z.number().int().positive(),
+  articleType: z.enum(['ranking', 'news', 'review', 'consultation']),
+  targetQuestion: z.string().min(1),
+  title: z.string().optional(),
+  competitors: z.array(z.string()).optional(),
+  eventSummary: z.string().optional(),
+  adoptedSources: z.array(SourceRecommendationSchema).optional(),
+  taskId: z.number().int().positive().optional(),
 });
 
 // 用户设置（#37 登录信息进设置）

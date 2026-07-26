@@ -82,6 +82,13 @@ ${artifact.content ?? ''}
   );
 
   const parsed = safeParseJson(response.content);
+  if (parsed === null) {
+    // LLM 返回非合法 JSON。safeParseJson 返回 null 时给明确错误（避免 Zod 抛
+    // 难懂的 "Expected object, received null"），带上响应摘要便于排障。
+    throw new Error(
+      `GEO review 失败：LLM 返回非合法 JSON（响应摘要：${response.content.slice(0, 200)}）`,
+    );
+  }
   const validated = OutputSchema.parse(parsed);
 
   updateArticleStatus(artifactId, 'geo_reviewed');

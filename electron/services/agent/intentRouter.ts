@@ -34,6 +34,7 @@
 import {chat} from '../llmService.ts';
 import {blockHookForRoute} from './allowedActionPolicy.ts';
 import {loadPrompt} from '../../prompts/loader.ts';
+import {safeParseJson} from '../../prompts/jsonUtils.ts';
 import {SKILL_ROUTES, type SkillRoute, type RouteKind, getRouteBySkillDir} from './skillRoutes.ts';
 import type {ArticleType} from '@/types/domain';
 
@@ -184,16 +185,57 @@ async function semanticMatch(
     },
   ];
 
-  let parsed: SemanticPickResponse;
+  // #147-finding: 健壮解析——对空 content / 非 JSON / 缺 intent 字段 / LLM 调用失败
+  // 分别归类并打明确日志（每条都带原始响应片段，便于诊断），不再抛裸 SyntaxError
+  // 后静默 fallback。
+  let response: {content: string};
   try {
-    const response = await chatFn('chat', messages, {responseFormat: 'json_object'});
-    parsed = JSON.parse(response.content) as SemanticPickResponse;
+    response = await chatFn('chat', messages, {responseFormat: 'json_object'});
   } catch (err) {
-    console.warn('[intentRouter] semantic match failed, falling back:', err);
+    // LLM 调用本身失败（网络/超时/上游错误）——与解析失败区分开。调用抛错时通常
+    // 没有 response，但部分 SDK 错误会把上游响应体挂在 err 上（如 err.response /
+    // err.body）；能取到就一并打出来，便于定位是 infra 抖动还是上游返回了非预期。
+    const msg = err instanceof Error ? err.message : String(err);
+    const errAny = err as {response?: {content?: unknown}; body?: unknown; content?: unknown};
+    const snippet =
+      typeof errAny.response?.content === 'string'
+        ? errAny.response.content.slice(0, 200)
+        : typeof errAny.body === 'string'
+          ? errAny.body.slice(0, 200)
+          : typeof errAny.content === 'string'
+            ? errAny.content.slice(0, 200)
+            : '(no response body on error)';
+    console.warn(
+      `[intentRouter] semantic match LLM call failed: ${msg} | response snippet: ${snippet}`,
+    );
+    return {pick: null, lowConfidence: []};
+  }
+
+  const content = response.content ?? '';
+  // 空 / 仅空白 content：明确日志（含原始响应片段，即便是纯空白也打出来看是空串
+  // 还是被空白填充），不抛、不裸 fallback。
+  if (content.trim().length === 0) {
+    console.warn(
+      `[intentRouter] semantic match returned empty content (len=${content.length}), falling back to tier 3 | raw snippet: ${JSON.stringify(content.slice(0, 200))}`,
+    );
+    return {pick: null, lowConfidence: []};
+  }
+
+  // 非 JSON：safeParseJson 已剥 ```json fence；返回 null 表示无法解析。
+  const parsed = safeParseJson(content) as SemanticPickResponse | null;
+  if (parsed === null || typeof parsed !== 'object') {
+    const snippet = content.slice(0, 200);
+    console.warn(
+      `[intentRouter] semantic match returned non-JSON content, falling back: ${snippet}`,
+    );
     return {pick: null, lowConfidence: []};
   }
 
   if (!parsed || typeof parsed.intent !== 'string' || parsed.intent.length === 0) {
+    const snippet = JSON.stringify(parsed).slice(0, 200);
+    console.warn(
+      `[intentRouter] semantic match returned JSON without usable intent field: ${snippet}`,
+    );
     return {pick: null, lowConfidence: []};
   }
 

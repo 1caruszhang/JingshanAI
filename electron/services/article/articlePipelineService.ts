@@ -37,13 +37,19 @@ import {
   createRankingArticleItems,
   saveSourceRecommendation,
 } from './articleRepository.ts';
-import {finalizeArticleAfterGeneration} from './articleRepository.ts';
+import {finalizeArticleAfterGeneration, setArticleMetaStatus} from './articleRepository.ts';
 import {parseClaims} from './claimParsingService.ts';
 import {transitionArticle, safeTransition} from './articleWorkflowService.ts';
 import {generateRankingSequence, type RankingSequenceResult} from './rankingSequence.ts';
 import type {ArticleType, BrandConfig} from '@/types/domain';
 import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, SourceRecommendation} from '@/types/domain';
 import type {EvidencePack} from '../ragService.ts';
+// GEOFlow 风险闸（Phase B.3）：scan + 落 article_risk_scans + blocked 决策。
+import {scanAndRecord} from '../geoflow/risk/riskGate.ts';
+import {loadSensitiveRules} from '../geoflow/risk/sensitiveWords.ts';
+import type {RiskScanSnapshot} from '../geoflow/risk/riskGate.ts';
+// GEOFlow normalizeState（Phase B.4）：钳制 transitionArticle 的目标态。
+import {normalizeState as normalizeGeoflowState} from '../geoflow/workflow/articleWorkflow.ts';
 
 /** pipeline 入参。articleType 类型层面必填；调用方三层 fallback 见 resolveArticleType。 */
 export interface ExecuteArticlePipelineInput {
@@ -204,6 +210,90 @@ export function countWords(content: string): {count: number; warning?: string} {
   return {count};
 }
 
+// ── 步骤 5b：GEOFlow 风险闸（Phase B.3）──────────────────────────────────────────
+//
+// 在合规改写之后、GEO/字数校验之前插入。用 geoflow/risk 模块扫敏感词字典，
+// 落 article_risk_scans 行（与 GEOFlow ArticleRiskScanner.record 对齐）。
+//
+// 决策：
+//   - clean → 放行，无 warning
+//   - warning → 放行，但把命中清单加入 pipelineWarnings（前端可见）
+//   - blocked → 抛 RiskBlockedError，pipeline catch 走 safeTransition(→failed)
+//
+// 与 riskGate.check 的区别：pipeline 生成阶段是首次扫描，不需要 cache 新鲜度判断
+// 和 override CAS（那些是"多次审核同一篇"场景用的）。这里直接 scanAndRecord。
+// override 流程留给后续人工审核 IPC（draft:review 等）接入 riskGate.check。
+
+/** 风险闸阻断时抛出。pipeline catch 识别此错误类型决定回退状态。 */
+export class RiskBlockedError extends Error {
+  constructor(
+    message: string,
+    readonly scan: RiskScanSnapshot,
+  ) {
+    super(message);
+    this.name = 'RiskBlockedError';
+  }
+}
+
+/**
+ * 步骤 5b：跑风险扫描并落记录。
+ *
+ * @param artifactId agent_artifacts.id（占位行已建好，此处 scan 它的 title/content）
+ * @param title 扫描用的标题（占位行 title 可能是"生成中..."，这里传生成后的真实标题）
+ * @param content 扫描用的正文（合规改写后的）
+ * @param trigger 触发源标签，默认 'worker_generation'
+ * @param dbOverride 可选 db 注入（test 用）
+ * @param scanFnOverride 可选 scanAndRecord 注入（test 用，绕过真实 DB）
+ * @returns 扫描快照 + 是否阻断 + 要追加到 warnings 的文案列表
+ */
+export function runPipelineRiskScan(
+  artifactId: number,
+  title: string,
+  content: string,
+  trigger = 'worker_generation',
+  dbOverride?: ReturnType<typeof getDb>,
+  scanFnOverride?: typeof scanAndRecord,
+): {scan: RiskScanSnapshot; blocked: boolean; warnings: string[]} {
+  const db = dbOverride ?? getDb();
+  const scanFn = scanFnOverride ?? scanAndRecord;
+  const loader = () => ({title, content});
+
+  const scan = scanFn(artifactId, trigger, db, loader);
+
+  const warnings: string[] = [];
+  if (scan.status === 'warning') {
+    warnings.push(
+      `风险扫描 warning：命中 ${scan.matchCount} 处敏感词（${scan.matches
+        .slice(0, 3)
+        .map((m) => m.word)
+        .join('、')}${scan.matches.length > 3 ? '…' : ''}）`,
+    );
+  }
+
+  return {
+    scan,
+    blocked: scan.status === 'blocked',
+    warnings,
+  };
+}
+
+/**
+ * 把风险扫描结果转成 pipeline catch 可识别的明确错误。
+ * blocked 时调用方应 `throw buildRiskBlockedError(scan)` 让 catch 走 failed 分支。
+ */
+export function buildRiskBlockedError(scan: RiskScanSnapshot): RiskBlockedError {
+  const words = scan.matches.slice(0, 5).map((m) => m.word).join('、');
+  return new RiskBlockedError(
+    `风险闸阻断：文章命中 blocked 级敏感词（共 ${scan.matchCount} 处：${words}${scan.matches.length > 5 ? '…' : ''}）`,
+    scan,
+  );
+}
+
+/** 触发敏感词字典加载（test 用，确认迁移后表可读）。 */
+export function _loadRulesForTest() {
+  return loadSensitiveRules(getDb());
+}
+
 // ── 步骤 4：类型分流 ────────────────────────────────────────────────────────────
 
 /**
@@ -239,25 +329,79 @@ async function generateByType(
     };
   }
 
-  // news / review / consultation：单次 callSkillLlm（skill body 已含完整规范）。
-  // 富字段（serviceScope/painPoints 等）透传到 structuredFields，写库落 metadata_json。
+  // news / review / consultation：带空 content 兜底重试（#147-finding / #150）。
+  return generateTypedArticleWithRetry(articleType, ctx, {llmFn: callSkillLlm});
+}
+
+/**
+ * news/review/consultation 的单次 callSkillLlm + 空 content 兜底重试（#147-finding / #150）。
+ *
+ * 之前 pipeline 在三类生成返回空 content 时直接 `throw new Error('content 为空')`，
+ * 静默失败且无上下文。现改为：
+ *  - attempt 1：标准 prompt 调用。content 非空 → 返回。
+ *  - attempt 2（仅当 attempt 1 返回 null / 非 JSON / content 为空/纯空白时触发）：
+ *    在 systemPromptExtra 显式告知 LLM 上次返回了空 content，必须产出非空 content
+ *    的合法 JSON。
+ *  - attempt 2 仍空 → 抛带上下文的明确错误（含最后一次响应摘要），不静默 failed。
+ *
+ * ranking 不走本路径（它有自己的 4 步子序列与各自的 Zod 报错）。
+ *
+ * @param opts.llmFn 可注入的 LLM 调用函数（默认 callSkillLlm），便于单测 stub。
+ */
+export async function generateTypedArticleWithRetry(
+  articleType: 'news' | 'review' | 'consultation',
+  ctx: {
+    projectName: string;
+    targetQuestion: string;
+    title?: string;
+    eventSummary?: string;
+    evidence: EvidencePack;
+    brandConfig: BrandConfig;
+  },
+  opts: {
+    llmFn?: typeof callSkillLlm;
+    maxAttempts?: number;
+  } = {},
+): Promise<TypeGenerationResult> {
+  const llmFn = opts.llmFn ?? callSkillLlm;
+  const maxAttempts = opts.maxAttempts ?? 2;
   const skillDir = `${articleType}-article-generation`;
   const userPrompt = buildTypedUserPrompt(articleType, ctx);
-  const parsed = await callSkillLlm({skillDir, userPrompt});
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error(`${articleType} 生成失败：LLM 未返回合法 JSON`);
+
+  let lastParsed: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const systemPromptExtra =
+      attempt === 1
+        ? undefined
+        : `【重要】你上一次调用返回了空的 content 字段。本次必须输出合法 JSON，且 content 字段必须是完整的 Markdown 正文（不得为空字符串或纯空白）。请确保输出包含 title、content（非空）、confidence 三个必需字段。`;
+
+    const parsed = await llmFn({skillDir, userPrompt, systemPromptExtra});
+    lastParsed = parsed;
+
+    if (!parsed || typeof parsed !== 'object') {
+      // 非法 JSON：继续下一次重试（若有额度）
+      continue;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const title = typeof obj.title === 'string' ? obj.title : ctx.title?.trim() || ctx.targetQuestion;
+    const content = typeof obj.content === 'string' ? obj.content : '';
+    const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.5;
+    if (content.trim()) {
+      // 非空 content → 返回（含 attempt 1 命中的 fast-path）
+      const structuredFields: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k !== 'title' && k !== 'content' && k !== 'confidence') structuredFields[k] = v;
+      }
+      return {title, content, confidence, structuredFields};
+    }
+    // content 为空/纯空白：继续下一次重试（若有额度）
   }
-  const obj = parsed as Record<string, unknown>;
-  const title = typeof obj.title === 'string' ? obj.title : ctx.title?.trim() || ctx.targetQuestion;
-  const content = typeof obj.content === 'string' ? obj.content : '';
-  const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.5;
-  if (!content) throw new Error(`${articleType} 生成失败：content 为空`);
-  // 富字段透传（排除已提取的 title/content/confidence）
-  const structuredFields: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (k !== 'title' && k !== 'content' && k !== 'confidence') structuredFields[k] = v;
-  }
-  return {title, content, confidence, structuredFields};
+
+  // maxAttempts 全部失败 → 带上下文的明确报错（不静默 failed）
+  const lastResponseSnippet = JSON.stringify(lastParsed).slice(0, 200);
+  throw new Error(
+    `${articleType} 生成失败：LLM ${maxAttempts} 次调用均返回空 content（attempts=${maxAttempts}, lastResponse=${lastResponseSnippet}）`,
+  );
 }
 
 /** 构造 news/review/consultation 的 user prompt（注入品牌配置 + evidence）。 */
@@ -478,6 +622,23 @@ export async function executeArticlePipeline(
     updateTaskProgress(db, taskId, 'pipeline_compliance_check');
     const compliance = checkCompliance(gen.content, brandConfig.forbiddenWords);
 
+    // 步骤 5a：finalize（提前到风险闸之前）
+    //   Phase B.3 调整：原 step 8 的 finalize 提到这里。这样风险闸扫描时 artifact
+    //   的 title/content 已是生成后的真实值，blocked 场景下用户也能在 DraftsView
+    //   看到"被拦了什么"。状态转换（generating→draft）仍由 step 8 的 transitionArticle
+    //   单点完成——finalize 不碰 status，与状态机无冲突。
+    const finalTitle = input.title?.trim() || gen.title;
+    finalizeArticleAfterGeneration(artifactId, finalTitle, compliance.content);
+
+    // 步骤 5b：GEOFlow 风险闸（Phase B.3）
+    //   合规改写之后扫敏感词字典。blocked → 抛错走 catch(→failed)；warning → 落记录
+    //   放行（命中清单进 warnings）；clean → 无事。
+    updateTaskProgress(db, taskId, 'pipeline_risk_scan');
+    const riskScan = runPipelineRiskScan(artifactId, finalTitle, compliance.content);
+    if (riskScan.blocked) {
+      throw buildRiskBlockedError(riskScan.scan);
+    }
+
     // 步骤 6：GEO 校验（软警告）
     const geoWarnings = checkGeoSignals(compliance.content, brandConfig.coreKeywords);
 
@@ -487,14 +648,24 @@ export async function executeArticlePipeline(
     // 收集 warnings（写 metadata_json，不阻断）
     const warnings = [
       ...compliance.rewritten.map((r) => `合规改写：${r.from} → ${r.to}`),
+      ...riskScan.warnings,
       ...geoWarnings,
       wordCount.warning,
     ].filter(Boolean) as string[];
 
-    // 步骤 8：写库（走 T1 状态机）+ 抽 claim
-    const title = input.title?.trim() || gen.title;
-    finalizeArticleAfterGeneration(artifactId, title, compliance.content);
-    transitionArticle(artifactId, {status: 'draft'}, {trigger: 'worker_generation'});
+    // 步骤 8：状态转换（走 T1 状态机）+ 抽 claim
+    //   Phase B.3 调整：finalize 已提到 step 5a，这里只做 generating→draft 状态变更。
+    //   #147-finding / #151：状态变更由 transitionArticle 单点完成，meta 行镜像同步。
+    // GEOFlow Phase B.4：normalizeState 钳制目标态。generating→draft + 默认 pending
+    // 本就合法，钳制是无害加固（防止未来调用方误传 published+pending 等非法组合）。
+    const targetState = normalizeGeoflowState('draft', 'pending');
+    transitionArticle(
+      artifactId,
+      // JingShanAI 状态机的 reviewStatus 用 7 值枚举，pending 在两边语义一致。
+      {status: 'draft', reviewStatus: targetState.review_status === 'pending' ? 'pending' : undefined},
+      {trigger: 'worker_generation'},
+    );
+    setArticleMetaStatus(artifactId, 'draft');
 
     // ranking 专属：保存上榜企业条目
     if (gen.rankingEntries && gen.rankingEntries.length > 0) {
@@ -537,6 +708,10 @@ export async function executeArticlePipeline(
     };
   } catch (err) {
     // 失败分支：转 failed（safeTransition 吞错，不掩盖原始错误）
+    //
+    // Phase B.3：风险闸 blocked 时，finalize 已在 step 5a 提前执行，artifact 的
+    // content 已是生成后的真实值——用户能在 DraftsView 看到"被拦了什么"，status=failed。
+    // 其他错误（LLM 失败/解析失败）content 可能为空，failed 文章显示空内容。
     safeTransition(artifactId, {status: 'failed'}, {trigger: 'pipeline_error'});
     // #142/T2-a：任务转 failed（防御性吞错，绝不掩盖原始 throw）
     failPipelineTask(db, taskId, err);

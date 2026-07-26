@@ -13,6 +13,7 @@ import {
   ArticleGenerateSchema,
   ArticleIdSchema,
   ArticleUpdateContentSchema,
+  PipelineRunSchema,
   AssistantHistorySchema,
   AssistantQueueListSchema,
   AssistantQueueUpdateSchema,
@@ -96,6 +97,7 @@ import {
 } from '../services/facts/pendingFactReviewService.ts';
 import {listFacts} from '../services/facts/factRepository.ts';
 import {generateArticle, generateRankingArticleEntry} from '../services/article/articleGenerationService.ts';
+import {executeArticlePipeline} from '../services/article/articlePipelineService.ts';
 import {reviewClaims} from '../services/article/claimReviewService.ts';
 import {reviewGeo} from '../services/article/geoReviewService.ts';
 import {generateQuestions, selectQuestion, rejectQuestion, listQuestions} from '../services/article/questionPoolService.ts';
@@ -882,6 +884,23 @@ export function registerIpcHandlers() {
       projectId: validated.projectId,
       competitors: validated.competitors,
       targetQuestion: validated.targetQuestion,
+    });
+  });
+
+  // GEOFlow 收敛入口（Phase C）：统一确定性 pipeline。
+  // 聊天框（轻意图分类命中）+ Dashboard 按钮都走这里。老 article:generate /
+  // article:generateRanking 保留不删，标 @deprecated。
+  createHandler('pipeline:run', async (params) => {
+    const validated = PipelineRunSchema.parse(params);
+    return executeArticlePipeline({
+      projectId: validated.projectId,
+      articleType: validated.articleType,
+      targetQuestion: validated.targetQuestion,
+      title: validated.title,
+      competitors: validated.competitors,
+      eventSummary: validated.eventSummary,
+      adoptedSources: validated.adoptedSources as SourceRecommendation[] | undefined,
+      taskId: validated.taskId,
     });
   });
 

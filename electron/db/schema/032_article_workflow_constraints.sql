@@ -1,0 +1,26 @@
+-- 032_article_workflow_constraints.sql
+-- GEOFlow 工作流状态约束：JingShanAI 移植策略说明（无 DDL 副作用）。
+--
+-- 原计划：给 agent_artifacts.status / review_status 加 GEOFlow 风格 CHECK 约束：
+--   status        ∈ {generating, draft, published, private, failed}
+--   review_status ∈ {pending, claim_reviewed, claim_rejected, geo_reviewed,
+--                     geo_rejected, approved, rejected, auto_approved}
+--
+-- 现实障碍：SQLite 不支持给已有列加 CHECK 约束（需要 CREATE TABLE ... AS SELECT
+-- 重建表 + DROP 旧表 + RENAME，过程中所有索引/触发器/外键都要重建）。当前
+-- agent_artifacts 表已有大量历史数据，且 status 列被多种 artifact_type 共用
+-- （article / agent_response / plan / draft ...），强行加 CHECK 会破坏非文章类
+-- artifact 的旧值（如 agent_response 的 'completed' 态）。
+--
+-- 决策：状态约束改在**代码层**守门，不在 SQL 层强制：
+--   - review_status 已经在 028 迁移里加了 7 值 CHECK（新列，历史数据为空安全）。
+--   - status 列靠运行时 normalizeState（geoflow/workflow/articleWorkflow.ts）+
+--     transitionArticle（article/articleWorkflowService.ts）的转换图守门，
+--     非文章类 artifact 不走 transitionArticle，不受约束。
+--   - 未来若做 schema 整理（删除非文章 artifact / 收敛 status 取值），可在那时
+--     用表重建方案补 CHECK；本次重构不动。
+--
+-- 本迁移保留为占位，便于未来 schema 整理时定位"约束这件事"。
+-- 不执行任何 DDL，仅作为版本号锚点。
+
+SELECT 1;

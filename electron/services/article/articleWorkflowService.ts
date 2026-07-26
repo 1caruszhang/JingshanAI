@@ -237,10 +237,19 @@ export function transitionArticle(
         params.push(effectiveTarget.reviewStatus);
       }
       params.push(artifactId);
-      db.prepare(`UPDATE agent_artifacts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    }
+	      db.prepare(`UPDATE agent_artifacts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
-    if (isReviewTransition(effectiveTarget)) {
+	      // #147-finding / #151：前端 17 处仍读 article_artifacts_meta.status（T1 退役未实现），
+	      // transitionArticle 作为 T1 唯一状态入口，在事务内同步 meta.status——调用方不需
+	      // 手动双写。将来 meta.status 真退役时删此行即可。
+	      if (effectiveTarget.status !== undefined) {
+	        db.prepare(
+	          `UPDATE article_artifacts_meta SET status = ?, updated_at = ? WHERE artifact_id = ?`,
+	        ).run(effectiveTarget.status, now, artifactId);
+	      }
+	    }
+
+	    if (isReviewTransition(effectiveTarget)) {
       const artifact = db
         .prepare('SELECT project_id FROM agent_artifacts WHERE id = ?')
         .get(artifactId) as {project_id: number} | undefined;

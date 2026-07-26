@@ -128,6 +128,12 @@ ${claimsText}
   );
 
   const parsed = safeParseJson(response.content);
+  if (parsed === null) {
+    // LLM 返回非合法 JSON。给明确错误（避免 Zod 抛 "Expected object, received null"）。
+    throw new Error(
+      `Claim review 失败：LLM 返回非合法 JSON（响应摘要：${response.content.slice(0, 200)}）`,
+    );
+  }
   const validated = OutputSchema.parse(parsed);
 
   for (const claim of claims) {
