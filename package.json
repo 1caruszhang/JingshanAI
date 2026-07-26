@@ -26,6 +26,7 @@
     "smoke:geo-skills": "npx tsx scripts/smoke-geo-skills.ts",
     "test:unit": "node --import tsx --test \"src/**/*.test.ts\" \"electron/**/*.test.ts\" \"skills/**/*.test.ts\"",
     "test:e2e:publish-mock": "E2E_MOCK_PUBLISHER=1 NODE_ENV=e2e npx playwright test --project=electron publish-mock-integration",
+    "test:e2e:plaza": "E2E_MOCK_PUBLISHER=1 NODE_ENV=e2e npx playwright test --project=electron distribution-plaza",
     "test:e2e:oss": "ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/e2e-publish-oss.ts",
     "test:e2e:browse": "ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/e2e-publish-chaojimeijie-browse.ts"
   },

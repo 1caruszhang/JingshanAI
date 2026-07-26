@@ -152,6 +152,39 @@ app.whenReady().then(async () => {
       },
     });
     console.log('[e2e] mock publisher + poller injected (E2E_MOCK_PUBLISHER=1)');
+
+    // E2E 资源 mock：T3 分发广场 spec（#156）需要「选 2 媒体」UI 流程，
+    // 但 CI / 测试机无超级媒介凭据，listResources 会返回空 → 广场不可选。
+    // 这里 override chaojimeijie:listResources IPC，返回 2 个假资源让广场渲染。
+    // 生产构建（NODE_ENV 未设）此块不执行——零生产影响。
+    const {ipcMain} = await import('electron');
+    ipcMain.removeHandler('chaojimeijie:listResources');
+    ipcMain.handle('chaojimeijie:listResources', () => ({
+      total: 2,
+      items: [
+        {
+          id: 9001,
+          name: 'E2E 测试媒体 A（汽车网站）',
+          price: 50,
+          channelType: 6, // 6=汽车网站（CHANNEL_TYPE_LABEL）
+          publishedRate: 95,
+          newsSource: 2, // 2=百度新闻源
+          recordSituation: 2, // 2=百度包收录
+          status: 1,
+        },
+        {
+          id: 9002,
+          name: 'E2E 测试媒体 B（IT 科技）',
+          price: 80,
+          channelType: 1, // 1=IT科技
+          publishedRate: 90,
+          newsSource: 2,
+          recordSituation: 2,
+          status: 1,
+        },
+      ],
+    }));
+    console.log('[e2e] mock chaojimeijie:listResources injected (2 fake resources)');
   }
 });
 
