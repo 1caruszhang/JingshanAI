@@ -176,13 +176,13 @@ describe('queryOrders — GET /media/order/query', () => {
 describe('config 缺失', () => {
   it('CHAOJIMEIJIE_APPID 未配置抛错', async () => {
     delete process.env.CHAOJIMEIJIE_APPID;
-    const client = createChaojimeijieClient({fetchFn: async () => ({})});
+    const client = createChaojimeijieClient({fetchFn: async () => ({ok: true, status: 200, json: async () => ({}), text: async () => ''})});
     await assert.rejects(() => client.listResources(), /CHAOJIMEIJIE_APPID/);
   });
 
   it('CHAOJIMEIJIE_SECRET 未配置抛错', async () => {
     delete process.env.CHAOJIMEIJIE_SECRET;
-    const client = createChaojimeijieClient({fetchFn: async () => ({})});
+    const client = createChaojimeijieClient({fetchFn: async () => ({ok: true, status: 200, json: async () => ({}), text: async () => ''})});
     await assert.rejects(() => client.listResources(), /CHAOJIMEIJIE_SECRET/);
   });
 });

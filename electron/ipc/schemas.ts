@@ -279,10 +279,13 @@ export const PublishApproveSchema = z.object({
  * publish:execute 入参校验（#125/T5-impl）。
  *
  * approve 之后的新一步：UI 填占位 URL 或真实 URL，service 写 4 列 + 触发 visibility。
+ *
+ * T7/#130：publishedUrl 改可选——chaojimeijie 渠道由 publisher 自己产 URL
+ * （OSS 预览），caller 不传；legacy 渠道仍需 caller 传占位/真实 URL。
  */
 export const PublishExecuteSchema = z.object({
   publishRecordId: z.number().int().positive(),
-  publishedUrl: z.string().url(),
+  publishedUrl: z.string().url().optional(),
   externalId: z.string().optional(),
   actualPrice: z.number().nonnegative().optional(),
 });

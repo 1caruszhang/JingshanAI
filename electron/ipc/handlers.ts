@@ -735,12 +735,12 @@ export function registerIpcHandlers() {
     }
   });
 
-  createHandler('publish:execute', (params) => {
-    // #125/T5-impl: approve 之后的新一步——UI 填占位 URL（本地预览）或真实 URL
-    // （远端推送回执），service seam 统一：transitionPublish('published') 写 4 列
-    // + kickVisibility fire-and-forget。真实外部推送留 seam 归 T7。
+  createHandler('publish:execute', async (params) => {
+    // #125/T5-impl + T7/#130：executePublish 改 async + channel_type 分流。
+    // - chaojimeijie 渠道：委托 publisher（pending→publishing，订单创建后等轮询转 published）
+    // - legacy 渠道（caller-supplied URL）：transitionPublish('published') 写 4 列 + kickVisibility
     const validated = PublishExecuteSchema.parse(params);
-    executePublish({
+    await executePublish({
       publishRecordId: validated.publishRecordId,
       publishedUrl: validated.publishedUrl,
       externalId: validated.externalId,

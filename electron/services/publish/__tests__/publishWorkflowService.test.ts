@@ -336,10 +336,10 @@ describe('planPublish — 制定发布计划 service seam (#125/T5-impl)', () =>
 
 // ── executePublish（service seam） ───────────────────────────────────────────
 
-describe('executePublish — 执行发布 service seam (#125/T5-impl)', () => {
-  it('调 transitionPublish(published) 写 4 列，返回 {status: published}', () => {
+describe('executePublish — 执行发布 service seam (#125/T5-impl + T7/#130 分流)', () => {
+  it('legacy 路径：调 transitionPublish(published) 写 4 列，返回 {status: published}', async () => {
     const db = makeDb({status: 'publishing', record: {project_id: 7, artifact_id: 42}});
-    const result = executePublish(
+    const result = await executePublish(
       {
         publishRecordId: 1,
         publishedUrl: 'https://example.com/a',
@@ -356,19 +356,80 @@ describe('executePublish — 执行发布 service seam (#125/T5-impl)', () => {
     assert.equal(db.state.actual_price, 99.5);
   });
 
-  it('fire-and-forget 触发 kickVisibility（读 project_id/artifact_id）', () => {
+  it('legacy 路径：fire-and-forget 触发 kickVisibility（读 project_id/artifact_id）', async () => {
     const db = makeDb({status: 'publishing', record: {project_id: 7, artifact_id: 42}});
-    executePublish({publishRecordId: 1, publishedUrl: 'https://example.com/b'}, db);
+    await executePublish({publishRecordId: 1, publishedUrl: 'https://example.com/b'}, db);
     // kickVisibility 内部异步 import visibilityChecker + fire-and-forget；
     // 这里只验证它没抛（record 查询返回正常）。
     assert.equal(db.state.status, 'published', '主流程推进不受 kick 异步影响');
   });
 
-  it('publish_record 不存在时 kickVisibility 静默跳过（吞错）', () => {
+  it('legacy 路径：publish_record 不存在时 kickVisibility 静默跳过（吞错）', async () => {
     const db = makeDb({status: 'publishing', record: undefined});
-    // record: undefined → kickVisibility 的 SELECT 返回 undefined → 跳过 + log，
-    // 不抛。但 transitionPublish 仍执行（status 查询由 makeDb 返回 state.status）。
-    executePublish({publishRecordId: 1, publishedUrl: 'https://example.com/c'}, db);
+    await executePublish({publishRecordId: 1, publishedUrl: 'https://example.com/c'}, db);
     assert.equal(db.state.status, 'published');
+  });
+
+  it('legacy 路径：publishedUrl 缺失抛错', async () => {
+    const db = makeDb({status: 'publishing', record: {project_id: 7, artifact_id: 42}});
+    await assert.rejects(
+      () => executePublish({publishRecordId: 1}, db),
+      /legacy 路径需 publishedUrl/,
+    );
+  });
+});
+
+describe('executePublish — chaojimeijie 分流 (T7/#130)', () => {
+  it('channel_type=chaojimeijie 委托 publisher，返回 {status: publishing}', async () => {
+    // mock db：executePublish 先 SELECT channel_type 等，再走 publisher
+    const calls: string[] = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          get: (..._args: unknown[]) => {
+            if (/SELECT artifact_id, project_id, channel_type, publish_title/.test(sql)) {
+              return {artifact_id: 42, project_id: 7, channel_type: 'chaojimeijie', publish_title: '标题'};
+            }
+            return undefined;
+          },
+          all: () => [] as unknown[],
+          run: () => ({changes: 0}),
+        };
+      },
+      transaction: <T>(fn: () => T) => () => fn(),
+    } as unknown as ReturnType<typeof import('../../../db/connection').getDb>;
+
+    // mock publisher（注入注册表）
+    const {overrideRegistry} = await import('../publisherRegistry.ts');
+    let publishCalled = false;
+    const mockPublisher = {
+      channelType: 'chaojimeijie',
+      publish: async (input: {publishRecordId: number; artifactId: number; projectId: number; title: string}) => {
+        publishCalled = true;
+        calls.push(`publish(recordId=${input.publishRecordId}, artifactId=${input.artifactId}, title=${input.title})`);
+        return {partnerSn: 'CJM-x', orderSn: 'sn-x', previewUrl: 'http://preview', resourceId: 1};
+      },
+    };
+    const restore = overrideRegistry(new Map([['chaojimeijie', mockPublisher as never]]));
+
+    try {
+      const result = await executePublish({publishRecordId: 1}, db);
+      assert.equal(result.status, 'publishing');
+      assert.ok(publishCalled, 'publisher.publish 应被调用');
+      assert.deepEqual(calls, ['publish(recordId=1, artifactId=42, title=标题)']);
+    } finally {
+      restore();
+    }
+  });
+
+  it('channel_type 无 publisher → 走 legacy（需 publishedUrl）', async () => {
+    const db = makeDb({status: 'publishing', record: {project_id: 7, artifact_id: 42}});
+    // makeDb 的 SELECT 只匹配 project_id/artifact_id；channel_type 查询返回 undefined
+    // → getPublisher(undefined) → undefined → legacy 路径
+    const result = await executePublish(
+      {publishRecordId: 1, publishedUrl: 'https://example.com/legacy'},
+      db,
+    );
+    assert.equal(result.status, 'published');
   });
 });

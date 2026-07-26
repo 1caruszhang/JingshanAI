@@ -325,24 +325,61 @@ export function kickVisibility(
 }
 
 /**
- * 执行发布（#125 Q1/Q3 service seam）。
+ * 执行发布（#125 Q1/Q3 service seam + T7/#130 channel_type 分流）。
  *
- * approve 之后的新一步：transitionPublish('published') 写 4 列 + fire-and-forget
- * 触发可见性检测。真实外部推送留 `// TODO(T7): external push` seam。
+ * 两条路径：
+ *   1. **有 publisher**（channel_type 命中 publisherRegistry，如 chaojimeijie）：
+ *      读 publish_record 拿 artifact_id/project_id/title → 调 publisher.publish()
+ *      全权负责产 URL/建订单/转状态（pending → publishing）。可见性检测等轮询命中
+ *      status=4 转 published 后才触发（由 poller 调 kickVisibility）。本函数返回
+ *      {status: 'publishing'}，订单仍在异步推进。
+ *   2. **无 publisher**（legacy：caller-supplied URL，占位或远端 CMS 回执）：
+ *      transitionPublish('published') 写 4 列 + kickVisibility fire-and-forget，
+ *      返回 {status: 'published'}。T5 旧行为不变。
  *
  * PublishAgent publish_execute 工具与 publish:execute IPC handler 都调它。
  *
- * @returns 转换后的 publish_record（用于 IPC 返回）
+ * @returns 转换后的状态（publisher 路径返回 'publishing'，legacy 返回 'published'）
  */
-export function executePublish(
+export async function executePublish(
   input: {
     publishRecordId: number;
-    publishedUrl: string;
+    /** legacy 路径必填；publisher 路径忽略（publisher 自己产 URL）。 */
+    publishedUrl?: string;
     externalId?: string;
     actualPrice?: number;
   },
   db: ReturnType<typeof getDb> = getDb(),
-): PublishState {
+): Promise<PublishState> {
+  // 读 publish_record 判断 channel_type 是否有 publisher
+  const record = db
+    .prepare('SELECT artifact_id, project_id, channel_type, publish_title FROM publish_records WHERE id = ?')
+    .get(input.publishRecordId) as
+    | {artifact_id: number | null; project_id: number; channel_type: string | null; publish_title: string | null}
+    | undefined;
+
+  // 懒 import 避免循环依赖（publisherRegistry → chaojimeijiePublisher → 本模块）
+  const {getPublisher} = await import('./publisherRegistry.ts');
+  const publisher = await getPublisher(record?.channel_type);
+
+  if (publisher && record && record.artifact_id !== null) {
+    // publisher 路径：委托 publisher 全权编排
+    await publisher.publish({
+      publishRecordId: input.publishRecordId,
+      artifactId: record.artifact_id,
+      projectId: record.project_id,
+      title: record.publish_title ?? `article-${record.artifact_id}`,
+    });
+    // publisher 内部已 transitionPublish(publishing)；可见性留待 poller 转 published 后触发
+    return {status: 'publishing'};
+  }
+
+  // legacy 路径：caller-supplied URL（必填）
+  if (!input.publishedUrl) {
+    throw new Error(
+      `executePublish: legacy 路径需 publishedUrl，或为 channel_type=${record?.channel_type} 注册 publisher`,
+    );
+  }
   transitionPublish(
     input.publishRecordId,
     'published',
@@ -354,7 +391,6 @@ export function executePublish(
     },
     db,
   );
-  // TODO(T7): external push（豆包 / 超级媒介 / 远端 CMS）——本票只写 DB 列。
   kickVisibility(input.publishRecordId, input.publishedUrl, undefined, db);
   return {status: 'published'};
 }
