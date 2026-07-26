@@ -198,8 +198,10 @@ export function updateClaimReviewStatus(
   status: 'pending' | 'flagged' | 'verified',
 ): void {
   const db = getDb();
+  // 注意：article_claims 表无 updated_at 列（012_mvp_article_schema 仅 created_at）。
+  // 审核时间通过 article_reviews 行的 created_at 记录，claim 行只更新 review_status。
   db.prepare(
-    "UPDATE article_claims SET review_status = ?, updated_at = datetime('now') WHERE id = ?",
+    "UPDATE article_claims SET review_status = ? WHERE id = ?",
   ).run(status, claimId);
 }
 
@@ -262,7 +264,17 @@ export function updateArticleContent(
   ).run(content, now, artifactId);
 }
 
-/** 生成完成后将占位记录更新为最终内容，status 改为 'draft' */
+/**
+ * 生成完成后将占位记录的 title/content 更新为最终值。
+ *
+ * #147-finding / #151：本函数**只更 title/content，不碰 status**。status 的变更
+ * 统一由调用方紧接其后走 `transitionArticle(id, {status:'draft'}, {trigger:
+ * 'worker_generation'})` 单点改态——否则会与状态机冲突：artifact 先被裸 UPDATE
+ * 成 draft|pending，再 transitionArticle({status:'draft'}) 即判「无变化的非法转换」
+ * （draft|pending → draft|pending 不在转换图），#147 e2e 四类全挂于此。
+ *
+ * meta 表的 status 列同理交由调用方同步（见 setArticleMetaStatus）。
+ */
 export function finalizeArticleAfterGeneration(
   artifactId: number,
   title: string,
@@ -271,11 +283,26 @@ export function finalizeArticleAfterGeneration(
   const db = getDb();
   const now = new Date().toISOString();
   db.prepare(
-    "UPDATE agent_artifacts SET title = ?, content = ?, status = 'draft', updated_at = ? WHERE id = ?",
+    "UPDATE agent_artifacts SET title = ?, content = ?, updated_at = ? WHERE id = ?",
   ).run(title, content, now, artifactId);
   db.prepare(
-    "UPDATE article_artifacts_meta SET title = ?, status = 'draft', updated_at = ? WHERE artifact_id = ?",
+    "UPDATE article_artifacts_meta SET title = ?, updated_at = ? WHERE artifact_id = ?",
   ).run(title, now, artifactId);
+}
+
+/**
+ * 同步 article_artifacts_meta.status 与 agent_artifacts.status。
+ *
+ * #151：与 transitionArticle 配套——transitionArticle 改 agent_artifacts.status，
+ * 调用方需同步 meta 行的 status 列以保持两表一致。本函数是状态机契约下的
+ * 「镜像写点」，只更 meta.status，不动 agent_artifacts（后者归 transitionArticle）。
+ */
+export function setArticleMetaStatus(artifactId: number, status: string): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE article_artifacts_meta SET status = ?, updated_at = ? WHERE artifact_id = ?",
+  ).run(status, now, artifactId);
 }
 
 /**
