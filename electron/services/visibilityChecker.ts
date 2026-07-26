@@ -80,9 +80,24 @@ function buildInputMessage(query: string) {
   };
 }
 
-export async function runVisibilityCheck(
-  options: VisibilityCheckOptions,
-): Promise<VisibilityCheckResult> {
+/**
+ * #125/T5-impl: 流式调用豆包 + 累积结果（两段式的"做 work"部分）。
+ *
+ * 从原 runVisibilityCheck 抽出来的纯流式逻辑，不改语义。两段式里 executeCheck
+ * 调它拿到结果再 UPDATE；兼容签名 runVisibilityCheck 调它后 INSERT。
+ */
+async function streamAndCompute(options: VisibilityCheckOptions): Promise<{
+  feature: DoubaoAppFeature;
+  query: string;
+  providerResponseId: string;
+  answerText: string;
+  searchSummary: string;
+  uniqueUrls: string[];
+  rawEvents: unknown[];
+  mentioned: boolean;
+  cited: boolean;
+  confidence: number;
+}> {
   const route = modelRouter('visibility_check');
   const feature = options.deep
     ? getVisibilityFeature(true)
@@ -137,47 +152,136 @@ export async function runVisibilityCheck(
   const cited = uniqueUrls.length > 0;
   const confidence = cited ? 1.0 : mentioned ? 0.6 : 0.0;
 
-  const db = getDb();
-  const insert = db.prepare(
-    `INSERT INTO visibility_checks (
-      project_id, artifact_id, publish_record_id, target_engine,
-      check_provider, check_api_mode, check_tool_type, check_feature, check_method,
-      provider_response_id, published_url, query, mentioned, cited,
-      citation_urls_json, answer_text, search_summary, matched_snippets_json,
-      confidence, raw_response_json, checked_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-  );
-
-  const result = insert.run(
-    options.projectId,
-    options.artifactId ?? null,
-    options.publishRecordId ?? null,
-    'doubao',
-    'doubao',
-    'responses',
-    'doubao_app',
+  return {
     feature,
-    `doubao_app_${feature}`,
-    providerResponseId,
-    options.publishedUrl,
     query,
-    mentioned ? 1 : 0,
-    cited ? 1 : 0,
-    JSON.stringify(uniqueUrls),
+    providerResponseId,
     answerText,
-    searchSummary || answerText,
-    JSON.stringify(uniqueUrls),
+    searchSummary,
+    uniqueUrls,
+    rawEvents,
+    mentioned,
+    cited,
     confidence,
-    JSON.stringify(rawEvents),
+  };
+}
+
+/**
+ * #125/T5-impl 两段式 step 1：创建 pending 检测行（status='checking'）。
+ *
+ * UI / published 转换触发后立即建行拿到 checkId，UI 可轮询 status 列观察进度。
+ * 返回 checkId 供 {@link executeCheck} 续跑。
+ *
+ * @param opts 检测参数（projectId / publishRecordId / publishedUrl 等）
+ * @param db 可选 db 注入（测试 seam；默认 getDb()）
+ */
+export function createPendingCheck(
+  opts: VisibilityCheckOptions,
+  db: ReturnType<typeof getDb> = getDb(),
+): number {
+  const query = buildVisibilityQuery(opts.publishedUrl, opts.query);
+  const result = db
+    .prepare(
+      `INSERT INTO visibility_checks (
+        project_id, artifact_id, publish_record_id, target_engine,
+        check_provider, check_api_mode, check_tool_type, check_feature, check_method,
+        published_url, query, status, checked_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checking', datetime('now'))`,
+    )
+    .run(
+      opts.projectId,
+      opts.artifactId ?? null,
+      opts.publishRecordId ?? null,
+      'doubao',
+      'doubao',
+      'responses',
+      'doubao_app',
+      getVisibilityFeature(opts.deep),
+      `doubao_app_${getVisibilityFeature(opts.deep)}`,
+      opts.publishedUrl,
+      query,
+    );
+  return Number(result.lastInsertRowid);
+}
+
+/**
+ * #125/T5-impl 两段式 step 2：执行检测并 UPDATE 结果。
+ *
+ * 流式调豆包 → UPDATE 全列 + status='done'；catch → UPDATE status='failed'。
+ * 失败行 status='failed' 可手动复检（visibility:check IPC 再触发）。
+ *
+ * fire-and-forget 模式（参照 reaper.redispatchIpcTask）：调用方不 await，
+ * published 转换不因 visibility 失败回滚（published 是 DB 真相，visibility 是观测）。
+ *
+ * @param checkId createPendingCheck 返回的行 ID
+ * @param opts 检测参数（需与 createPendingCheck 一致以正确写入列）
+ * @param db 可选 db 注入（测试 seam）
+ */
+export async function executeCheck(
+  checkId: number,
+  opts: VisibilityCheckOptions,
+  db: ReturnType<typeof getDb> = getDb(),
+): Promise<VisibilityCheckResult> {
+  let computed: Awaited<ReturnType<typeof streamAndCompute>>;
+  try {
+    computed = await streamAndCompute(opts);
+  } catch (err) {
+    // 失败：UPDATE status='failed'，不抛（fire-and-forget 友好）
+    try {
+      db.prepare(
+        `UPDATE visibility_checks SET status = 'failed', raw_response_json = ? WHERE id = ?`,
+      ).run(JSON.stringify({error: err instanceof Error ? err.message : String(err)}), checkId);
+    } catch (updateErr) {
+      console.warn(
+        `[executeCheck] checkId ${checkId} 标记 failed 失败：`,
+        (updateErr as Error).message,
+      );
+    }
+    throw err;
+  }
+
+  const update = db.prepare(
+    `UPDATE visibility_checks SET
+      provider_response_id = ?, mentioned = ?, cited = ?,
+      citation_urls_json = ?, answer_text = ?, search_summary = ?,
+      matched_snippets_json = ?, confidence = ?, raw_response_json = ?,
+      status = 'done', checked_at = datetime('now')
+     WHERE id = ?`,
+  );
+  update.run(
+    computed.providerResponseId,
+    computed.mentioned ? 1 : 0,
+    computed.cited ? 1 : 0,
+    JSON.stringify(computed.uniqueUrls),
+    computed.answerText,
+    computed.searchSummary || computed.answerText,
+    JSON.stringify(computed.uniqueUrls),
+    computed.confidence,
+    JSON.stringify(computed.rawEvents),
+    checkId,
   );
 
   return {
-    visibilityCheckId: Number(result.lastInsertRowid),
-    mentioned,
-    cited,
-    answerText,
-    citationUrls: uniqueUrls,
+    visibilityCheckId: checkId,
+    mentioned: computed.mentioned,
+    cited: computed.cited,
+    answerText: computed.answerText,
+    citationUrls: computed.uniqueUrls,
   };
+}
+
+/**
+ * 兼容签名（#125/T5-impl 保留）：原子 createPending + await execute + 返回结果。
+ *
+ * 内部调两段式；向后兼容现有 dead-code 调用方（fire-and-forget 之外的场景）。
+ * 新调用方应优先用 createPendingCheck + fire-and-forget executeCheck 的组合
+ * （published 转换内触发，不阻塞 IPC）。
+ */
+export async function runVisibilityCheck(
+  options: VisibilityCheckOptions,
+): Promise<VisibilityCheckResult> {
+  const checkId = createPendingCheck(options);
+  return executeCheck(checkId, options);
 }
 
 function extractSearchSummary(raw: unknown): string | undefined {

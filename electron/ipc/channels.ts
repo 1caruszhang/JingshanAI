@@ -77,6 +77,20 @@ interface PublishPlanInput {
   }>;
 }
 
+/**
+ * publish:execute 入参（#125/T5-impl）。
+ *
+ * approve 之后的新一步：UI 填占位 URL（本地预览）或真实 URL（远端推送回执），
+ * service 内 transitionPublish('published') 写 4 列 + fire-and-forget 触发
+ * runVisibilityCheck。真实外部推送留 `// TODO(T7): external push` seam。
+ */
+interface PublishExecuteInput {
+  publishRecordId: number;
+  publishedUrl: string;
+  externalId?: string;
+  actualPrice?: number;
+}
+
 export interface IpcChannels {
   ping: () => 'pong';
 
@@ -211,6 +225,7 @@ export interface IpcChannels {
   // 发布
   'publish:plan': (params: PublishPlanInput) => PublishRecord[];
   'publish:approve': (params: {publishRecordIds: number[]; approved: boolean}) => void;
+  'publish:execute': (params: PublishExecuteInput) => PublishRecord;
   'publish:status': (publishRecordId: number) => PublishRecord | null;
 
   // 可见性

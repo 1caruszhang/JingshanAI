@@ -275,6 +275,18 @@ export const PublishApproveSchema = z.object({
   approved: z.boolean(),
 });
 
+/**
+ * publish:execute 入参校验（#125/T5-impl）。
+ *
+ * approve 之后的新一步：UI 填占位 URL 或真实 URL，service 写 4 列 + 触发 visibility。
+ */
+export const PublishExecuteSchema = z.object({
+  publishRecordId: z.number().int().positive(),
+  publishedUrl: z.string().url(),
+  externalId: z.string().optional(),
+  actualPrice: z.number().nonnegative().optional(),
+});
+
 export const PublishStatusSchema = z.number().int().positive();
 
 // Visibility

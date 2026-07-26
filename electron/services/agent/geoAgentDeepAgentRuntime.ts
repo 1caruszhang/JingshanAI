@@ -56,6 +56,7 @@ import {createKnowledgeAgent} from './knowledgeAgent.ts';
 import {createFactAgent} from './factAgent.ts';
 import {createContentAgent} from './contentAgent.ts';
 import {createReviewAgent} from './reviewAgent.ts';
+import {createPublishAgent} from './publishAgent.ts';
 import {buildPendingTasksPreamble} from './pendingTasksContext.ts';
 import {startHeartbeat} from './heartbeat.ts';
 import {createCeoEventMiddleware} from './ceoEventMiddleware.ts';
@@ -203,7 +204,9 @@ export async function runDeepAgentTask(
       createFactAgent(),
       createContentAgent(taskId),
       createReviewAgent(),
-      // 后续：PublishAgent、GeneralPurposeAgent
+      // #125/T5-impl: PublishAgent —— 发布计划（HITL）+ 执行发布（写 4 列 + fire-and-forget visibility）
+      createPublishAgent(taskId),
+      // 后续：GeneralPurposeAgent
     ];
 
     // 6. 创建 CEO DeepAgent

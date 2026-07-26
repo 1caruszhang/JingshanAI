@@ -54,6 +54,7 @@ import {
   ProjectIdSchema,
   ProjectUpdateSchema,
   PublishApproveSchema,
+  PublishExecuteSchema,
   PublishPlanSchema,
   PublishStatusSchema,
   RagAskSchema,
@@ -110,6 +111,8 @@ import {
   updateArticleContent,
 } from '../services/article/articleRepository.ts';
 import {transitionArticle, updateDraftContent} from '../services/article/articleWorkflowService.ts';
+import {transitionPublish, executePublish} from '../services/publish/publishWorkflowService.ts';
+import {createPendingCheck, executeCheck} from '../services/visibilityChecker.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
 import {getBrandConfig, updateBrandConfig} from '../services/brandConfigService.ts';
@@ -120,6 +123,7 @@ import type {
   PublishRecord,
   SourceRecommendation,
   TitleCandidate,
+  VisibilityCheck,
 } from '@/types/domain';
 
 let mainWindow: BrowserWindow | null = null;
@@ -718,12 +722,33 @@ export function registerIpcHandlers() {
   });
 
   createHandler('publish:approve', (params) => {
+    // #125/T5-impl: 修语义反 bug（approved ? 'pending' : 'rejected'，approve 分支
+    // no-op、reject 分支枚举非法）。改为 approve→publishing / reject→rejected，
+    // 全部走 transitionPublish 状态机（拒绝裸 UPDATE status 列）。
     const validated = PublishApproveSchema.parse(params);
-    const update = db.prepare('UPDATE publish_records SET status = ? WHERE id = ?');
-    const status = validated.approved ? 'pending' : 'rejected';
     for (const id of validated.publishRecordIds) {
-      update.run(status, id);
+      if (validated.approved) {
+        transitionPublish(id, 'publishing', {trigger: 'manual_approve'});
+      } else {
+        transitionPublish(id, 'rejected', {trigger: 'manual_reject'});
+      }
     }
+  });
+
+  createHandler('publish:execute', (params) => {
+    // #125/T5-impl: approve 之后的新一步——UI 填占位 URL（本地预览）或真实 URL
+    // （远端推送回执），service seam 统一：transitionPublish('published') 写 4 列
+    // + kickVisibility fire-and-forget。真实外部推送留 seam 归 T7。
+    const validated = PublishExecuteSchema.parse(params);
+    executePublish({
+      publishRecordId: validated.publishRecordId,
+      publishedUrl: validated.publishedUrl,
+      externalId: validated.externalId,
+      actualPrice: validated.actualPrice,
+    });
+    return db
+      .prepare('SELECT * FROM publish_records WHERE id = ?')
+      .get(validated.publishRecordId) as PublishRecord;
   });
 
   createHandler('publish:status', (publishRecordId) => {
@@ -737,30 +762,41 @@ export function registerIpcHandlers() {
 
   // 可见性
   createHandler('visibility:check', (params) => {
+    // #125/T5-impl: 修零调用者 bug——原 handler 只插 4 列占位行（mentioned/cited/
+    // answer_text 全 NULL），从不 import runVisibilityCheck。改为两段式：
+    // createPendingCheck 立即建 status='checking' 行返回（UI 拿 checkId 轮询），
+    // fire-and-forget executeCheck 跑豆包 streaming。手动复检入口。
     const validated = VisibilityCheckSchema.parse(params);
     const publishRecord = db
-      .prepare('SELECT * FROM publish_records WHERE id = ?')
+      .prepare('SELECT project_id, artifact_id, published_url FROM publish_records WHERE id = ?')
       .get(validated.publishRecordId) as
-      | {project_id: number; published_url: string | null; channel_name: string}
+      | {project_id: number; artifact_id: number | null; published_url: string | null}
       | undefined;
     const projectId = publishRecord?.project_id ?? 0;
-    const query = validated.query ?? publishRecord?.channel_name ?? '';
-    const result = db
-      .prepare(
-        `INSERT INTO visibility_checks (
-           publish_record_id, project_id, query, published_url,
-           checked_at
-         ) VALUES (?, ?, ?, ?, datetime('now'))`,
-      )
-      .run(
-        validated.publishRecordId,
-        projectId,
-        query,
-        publishRecord?.published_url ?? null,
+    const publishedUrl = publishRecord?.published_url ?? '';
+    const checkId = createPendingCheck({
+      projectId,
+      publishRecordId: validated.publishRecordId,
+      artifactId: publishRecord?.artifact_id ?? undefined,
+      publishedUrl,
+      query: validated.query,
+    });
+    // fire-and-forget：单次检测 90s 超时，同步会冻结 renderer。
+    void executeCheck(checkId, {
+      projectId,
+      publishRecordId: validated.publishRecordId,
+      artifactId: publishRecord?.artifact_id ?? undefined,
+      publishedUrl,
+      query: validated.query,
+    }).catch((err) => {
+      console.error(
+        `[visibility:check] fire-and-forget 失败（checkId=${checkId}）：`,
+        err,
       );
+    });
     return db
       .prepare('SELECT * FROM visibility_checks WHERE id = ?')
-      .get(Number(result.lastInsertRowid));
+      .get(checkId) as VisibilityCheck;
   });
 
   // 反思假设
