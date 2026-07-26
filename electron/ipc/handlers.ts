@@ -111,7 +111,7 @@ import {
   updateArticleContent,
 } from '../services/article/articleRepository.ts';
 import {transitionArticle, updateDraftContent} from '../services/article/articleWorkflowService.ts';
-import {transitionPublish, executePublish} from '../services/publish/publishWorkflowService.ts';
+import {transitionPublish, executePublish, planPublish} from '../services/publish/publishWorkflowService.ts';
 import {createPendingCheck, executeCheck} from '../services/visibilityChecker.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
@@ -696,29 +696,21 @@ export function registerIpcHandlers() {
 
   // 发布
   createHandler('publish:plan', (params) => {
+    // T7/#130: 去重——改调 service 层 planPublish（T5 留的 TODO），
+    // 与 PublishAgent publish_plan 工具共用 INSERT 逻辑，避免双写漂移。
     const validated = PublishPlanSchema.parse(params);
-    const insert = db.prepare(
-      `INSERT INTO publish_records (
-         artifact_id, project_id, platform, channel_name, channel_type,
-         status, created_at
-       ) VALUES (?, ?, ?, ?, ?, 'pending', datetime('now'))`,
+    const recordIds = planPublish(
+      validated.artifactId,
+      validated.projectId,
+      validated.channels.map((c: {name: string; platform: string; channelType?: string}) => ({
+        name: c.name,
+        platform: c.platform,
+        channelType: c.channelType,
+      })),
     );
-    const records: PublishRecord[] = [];
-    for (const channel of validated.channels) {
-      const result = insert.run(
-        validated.artifactId,
-        validated.projectId,
-        channel.platform,
-        channel.name,
-        channel.channelType ?? null,
-      );
-      records.push(
-        db
-          .prepare('SELECT * FROM publish_records WHERE id = ?')
-          .get(Number(result.lastInsertRowid)) as PublishRecord,
-      );
-    }
-    return records;
+    return recordIds.map(
+      (id) => db.prepare('SELECT * FROM publish_records WHERE id = ?').get(id) as PublishRecord,
+    );
   });
 
   createHandler('publish:approve', (params) => {

@@ -503,6 +503,10 @@ export interface PublishRecord {
   actual_price?: number | null;
   published_at?: string | null;
   created_at: string;
+  // T7/#130: 超级媒介发布链路附加列（legacy 渠道永为 null）
+  order_sn?: string | null;
+  resource_id?: number | null;
+  preview_url?: string | null;
 }
 
 // 可见性检测
