@@ -12,6 +12,7 @@ import {generateArticle} from '../article/articleGenerationService.ts';
 import {reviewClaims} from '../article/claimReviewService.ts';
 import {reviewGeo} from '../article/geoReviewService.ts';
 import {extractFacts} from '../facts/factExtractionService.ts';
+import {extractTextContent} from './replyFilter.ts';
 import type {SkillDomain} from './skillRegistry.ts';
 import type {Project} from '@/types/domain';
 
@@ -240,9 +241,10 @@ export function createAnswerUserTool(model: ReturnType<typeof createAgentModel>)
         },
         {role: 'user', content: input.query},
       ]);
-      return typeof response.content === 'string'
-        ? response.content
-        : JSON.stringify(response.content);
+      // #147-finding / #151: 同 callSkillLlm —— DeepSeek thinking 模式下
+      // AIMessage.content 是 content blocks 数组，需走 extractTextContent 提取
+      // {type:'text'} block 的 text 字段，否则 stringify 整个 blocks 数组。
+      return extractTextContent(response.content);
     },
     {
       name: 'answer_user',

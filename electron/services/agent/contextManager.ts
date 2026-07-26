@@ -22,6 +22,7 @@
 import type {getDb} from '../../db/connection.ts';
 import {ChatOpenAI} from '@langchain/openai';
 import {getDeepseekRoute} from '../models/deepseekModelConfig.ts';
+import {extractTextContent} from './replyFilter.ts';
 
 /** 单条历史消息（简化版，仅保留 assemble 所需字段）。 */
 export interface ConversationMessage {
@@ -314,10 +315,10 @@ async function generateSummaryIfNeeded(
     {role: 'user', content: `请总结以下对话：\n\n${conversationText}`},
   ]);
 
-  const rawContent =
-    typeof response.content === 'string'
-      ? response.content.trim()
-      : '';
+  // #147-finding / #151: DeepSeek thinking 模式下 AIMessage.content 是 blocks 数组，
+  // 走 extractTextContent 提取 {type:'text'} block（与 callSkillLlm /
+  // geoAgentDeepAgentRuntime 一致），否则 blocks 数组会让下方 JSON.parse 永远失败。
+  const rawContent = extractTextContent(response.content).trim();
 
   // 尝试解析 JSON（可能被 markdown 代码块包裹）
   let summaryJson: SummaryJson;

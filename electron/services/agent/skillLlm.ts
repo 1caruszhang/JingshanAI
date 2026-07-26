@@ -20,6 +20,7 @@ import {SystemMessage, HumanMessage} from '@langchain/core/messages';
 import {createAgentModel} from './geoAgentModel.ts';
 import {stripFrontmatter} from '../../prompts/loader.ts';
 import {safeParseJson} from '../../prompts/jsonUtils.ts';
+import {extractTextContent} from './replyFilter.ts';
 
 /** 读取技能 SKILL.md body（去除 YAML frontmatter）。 */
 export function loadSkillBody(skillDir: string): string {
@@ -55,9 +56,14 @@ export async function callSkillLlm(args: {
     new HumanMessage(args.userPrompt),
   ]);
 
-  const text =
-    typeof response.content === 'string'
-      ? response.content
-      : JSON.stringify(response.content);
+  // #147-finding / #151: DeepSeek thinking 模式（DEEPSEEK_DEEP_THINKING=true）下
+  // LangChain ChatOpenAI 返回的 AIMessage.content 是 content blocks 数组
+  // `[{type:'reasoning', reasoning:'...'}, {type:'text', text:'...'}]`，不是纯字符串。
+  // 旧实现走 `typeof === 'string' ? : JSON.stringify(content)`，把整个 blocks 数组
+  // stringify 喂给 safeParseJson —— news/review/consultation 拿到 obj.content===undefined
+  // （空），ranking 主题被 Zod 判 `Expected object, received array`，#147 e2e 四类全挂。
+  // 改走 extractTextContent（replyFilter.ts），与 geoAgentDeepAgentRuntime 一致——
+  // 只拼接 {type:'text'} block 的 text 字段。
+  const text = extractTextContent(response.content);
   return safeParseJson(text);
 }
