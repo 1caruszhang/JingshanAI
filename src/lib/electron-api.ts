@@ -198,8 +198,10 @@ export const reflectionApi = {
 };
 
 export const articleApi = {
+  /** @deprecated Phase C：改用 pipelineApi.run。保留待 Phase D 清理。 */
   generate: (params: Parameters<IpcChannels['article:generate']>[0]) =>
     api.invoke('article:generate', params),
+  /** @deprecated Phase C：改用 pipelineApi.run。保留待 Phase D 清理。 */
   generateRanking: (params: Parameters<IpcChannels['article:generateRanking']>[0]) =>
     api.invoke('article:generateRanking', params),
   list: (projectId: number) => api.invoke('article:list', projectId),
@@ -207,6 +209,15 @@ export const articleApi = {
   claimReview: (artifactId: number) => api.invoke('article:claimReview', artifactId),
   geoReview: (artifactId: number) => api.invoke('article:geoReview', artifactId),
   updateContent: (artifactId: number, content: string) => api.invoke('article:updateContent', artifactId, content),
+};
+
+/**
+ * GEOFlow 收敛入口（Phase C）：统一确定性 pipeline。
+ * 命中文章意图的聊天框消息 + Dashboard 生成按钮都走这里。
+ */
+export const pipelineApi = {
+  run: (params: Parameters<IpcChannels['pipeline:run']>[0]) =>
+    api.invoke('pipeline:run', params),
 };
 
 export const questionApi = {
