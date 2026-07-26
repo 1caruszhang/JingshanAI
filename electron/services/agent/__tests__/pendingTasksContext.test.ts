@@ -65,24 +65,25 @@ function makeMockDb(cfg: MockDbConfig = {}) {
 // ── 状态白名单 ────────────────────────────────────────────────────────────────
 
 describe('buildPendingTasksPreamble — 状态白名单 (#144/T2-c)', () => {
-  it('6 个未完成状态都被查询（SQL 含全部 6 个占位符 + 绑定参数）', () => {
+  it('5 个未完成状态都被查询（SQL 含全部 5 个占位符 + 绑定参数）', () => {
+    // #124/T4: waiting_approval 已从 TaskStatus 退役，白名单收窄到 5 个
     const {stmts, db} = makeMockDb({rows: []});
 
     buildPendingTasksPreamble(7, db);
 
     const query = stmts.find((s) => /FROM agent_tasks/.test(s.sql));
     assert.ok(query, '应发出 agent_tasks 查询');
-    // SQL 含 status IN (?, ?, ?, ?, ?, ?) — 6 个占位符
+    // SQL 含 status IN (?, ?, ?, ?, ?) — 5 个占位符
     const placeholders = query!.sql.match(/\?/g) ?? [];
-    // 1 个 projectId 占位 + 6 个状态占位 = 7
-    assert.equal(placeholders.length, 7, '应有 7 个占位符（projectId + 6 状态）');
-    // 绑定参数顺序：projectId 在前，6 状态在后
+    // 1 个 projectId 占位 + 5 个状态占位 = 6
+    assert.equal(placeholders.length, 6, '应有 6 个占位符（projectId + 5 状态）');
+    // 绑定参数顺序：projectId 在前，5 状态在后
     assert.equal(query!.args[0], 7, '第一个绑定参数是 projectId');
     const statusArgs = query!.args.slice(1);
     assert.deepEqual(
       statusArgs.sort(),
       [...PENDING_TASK_STATUSES].sort(),
-      '6 个状态白名单全部绑定',
+      '5 个状态白名单全部绑定',
     );
   });
 

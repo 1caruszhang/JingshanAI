@@ -40,13 +40,12 @@ function formatStatDate(iso: string | null | undefined): string {
  * badges and secondary lines read naturally in both languages.
  */
 function taskStatusLabel(status: TaskStatus, t: ThemeStrings): string {
+  // #124/T4: planning / waiting_approval / waiting_external_result 已从 TaskStatus
+  // 退役（从未被任何代码写过）。map 同步收窄。
   const map: Record<TaskStatus, string> = {
     created: t.statSheetStatusCreated,
-    planning: t.statSheetStatusPlanning,
     running: t.statSheetStatusRunning,
     waiting_user_input: t.statSheetStatusWaitingUserInput,
-    waiting_approval: t.statSheetStatusWaitingApproval,
-    waiting_external_result: t.statSheetStatusWaitingExternalResult,
     paused: t.statSheetStatusPaused,
     retrying: t.statSheetStatusRetrying,
     completed: t.statSheetStatusCompleted,

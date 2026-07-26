@@ -161,7 +161,7 @@ export default function HumanReviewView() {
         <p className="text-sm text-muted-foreground">
           {lang === 'zh' ? '未指定文章 ID' : 'No article ID specified'}
         </p>
-        <Button variant="outline" onClick={() => navigateTo('drafts')}>
+        <Button variant="outline" onClick={() => navigateTo('contentProduction', { stage: 'drafts' })}>
           <ArrowLeft className="w-4 h-4 mr-2" />
           {t.humanReviewBack ?? 'Back to Drafts'}
         </Button>
@@ -184,7 +184,7 @@ export default function HumanReviewView() {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => navigateTo('drafts')}
+          onClick={() => navigateTo('contentProduction', { stage: 'drafts' })}
           className="gap-1.5 shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />

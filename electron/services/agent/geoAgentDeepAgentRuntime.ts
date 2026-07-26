@@ -57,6 +57,7 @@ import {createFactAgent} from './factAgent.ts';
 import {createContentAgent} from './contentAgent.ts';
 import {createReviewAgent} from './reviewAgent.ts';
 import {buildPendingTasksPreamble} from './pendingTasksContext.ts';
+import {startHeartbeat} from './heartbeat.ts';
 import {createCeoEventMiddleware} from './ceoEventMiddleware.ts';
 import {separateThinkingFromReply, extractTextContent, extractReasoningContent} from './replyFilter.ts';
 import {buildHumanContent} from './multipartMessage.ts';
@@ -160,6 +161,10 @@ export async function runDeepAgentTask(
 
   // #94: threadId 从 taskId 派生（唯一标识每个任务），Checkpointer 仅用于 HITL 中断恢复
   const threadId = `task-${taskId}`;
+
+  // #124/T4: heartbeat——reaper stuck 判定信号。stream 循环期间定期 touch。
+  // finally 清 interval，杜绝 phantom。
+  const stopHeartbeat = startHeartbeat(taskId);
 
   try {
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} starting (resume=${isResume}, thread=${threadId})`);
@@ -588,6 +593,9 @@ export async function runDeepAgentTask(
         }
       }
     }
+  } finally {
+    // #124/T4: 无论成功/中断/失败，清 heartbeat——避免 phantom interval。
+    stopHeartbeat();
   }
 
   return db.prepare('SELECT * FROM agent_tasks WHERE id = ?').get(taskId) as AgentTask;

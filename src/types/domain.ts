@@ -1,16 +1,16 @@
 // 视图路由
+// Phase 1A IA 收敛：原 contentDashboard / questionPool / sourceDiscovery /
+// articleGeneration / drafts 五个 view 合并为单一 contentProduction view，
+// 工作台内部用 viewParams.stage 决定渲染哪个子组件（见 content-production/types.ts）。
+// autoLearning + aiWebBuilder 两个骨架视图合并为 comingSoon；新增 agentPlaza。
 export type View =
   | 'dashboard'
-  | 'contentDashboard'
+  | 'contentProduction'
+  | 'agentPlaza'
+  | 'comingSoon'
   | 'aiAgent'
-  | 'drafts'
-  | 'autoLearning'
-  | 'aiWebBuilder'
   | 'kbIngest'
   | 'kbCreate'
-  | 'questionPool'
-  | 'sourceDiscovery'
-  | 'articleGeneration'
   | 'humanReview';
 
 // 通用状态枚举

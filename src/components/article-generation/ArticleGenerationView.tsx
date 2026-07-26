@@ -107,7 +107,7 @@ export default function ArticleGenerationView() {
         competitors: strategy === 'ranking_article' ? competitors : undefined,
         adoptedSources: adoptedSources.length > 0 ? adoptedSources : undefined,
       });
-      navigateTo('drafts');
+      navigateTo('contentProduction', { stage: 'drafts' });
     } catch (err) {
       console.error('Article generation failed:', err);
       setError(err instanceof Error ? err.message : (t.articleGenerateFailed ?? '生成失败'));
@@ -227,7 +227,7 @@ export default function ArticleGenerationView() {
             <div className={cn('rounded-lg px-3 py-2.5 text-sm flex items-start justify-between gap-3', cls('bg-blue-50 border border-blue-200', 'bg-blue-500/10 border border-blue-500/20'))}>
               <span className={cn(cls('text-blue-800', 'text-blue-300'))}>{preselectedQuestion}</span>
               <button
-                onClick={() => navigateTo('questionPool')}
+                onClick={() => navigateTo('contentProduction', { stage: 'questionPool' })}
                 className={cn('text-xs shrink-0 underline underline-offset-2', cls('text-blue-600 hover:text-blue-700', 'text-blue-400 hover:text-blue-300'))}
               >
                 {t.articleReselect ?? '重新选择'}

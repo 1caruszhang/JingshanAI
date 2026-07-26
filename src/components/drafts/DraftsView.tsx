@@ -180,7 +180,7 @@ export default function DraftsView() {
             {lang === 'zh' ? '查看、审核与管理 Agent 生成的文章。' : 'Review and manage agent-generated articles.'}
           </p>
         </div>
-        <Button onClick={() => navigateTo('articleGeneration')} className="gap-2">
+        <Button onClick={() => navigateTo('contentProduction', { stage: 'articleGeneration' })} className="gap-2">
           <Plus className="w-4 h-4" />
           {t.articleNewArticle}
         </Button>

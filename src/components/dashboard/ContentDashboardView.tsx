@@ -1,3 +1,12 @@
+/**
+ * @deprecated Phase 1A IA 收敛：本视图已被内容生产工作台的总览阶段替代。
+ * 新位置：src/components/content-production/ContentOverviewStage.tsx
+ * （通过 contentProduction view + viewParams.stage='overview' 渲染）。
+ *
+ * 本文件保留仅供回溯参考，不再注册到 viewComponents，不会被渲染。
+ * 如需恢复独立「内容资产」视图，先在 domain.ts 恢复 'contentDashboard' View 字面量，
+ * 再在 App.tsx viewComponents 重新挂载。
+ */
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useTheme } from '../../hooks/use-theme';

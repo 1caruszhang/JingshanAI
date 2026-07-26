@@ -50,6 +50,7 @@ import {loadSensitiveRules} from '../geoflow/risk/sensitiveWords.ts';
 import type {RiskScanSnapshot} from '../geoflow/risk/riskGate.ts';
 // GEOFlow normalizeState（Phase B.4）：钳制 transitionArticle 的目标态。
 import {normalizeState as normalizeGeoflowState} from '../geoflow/workflow/articleWorkflow.ts';
+import {startHeartbeat} from '../agent/heartbeat.ts';
 
 /** pipeline 入参。articleType 类型层面必填；调用方三层 fallback 见 resolveArticleType。 */
 export interface ExecuteArticlePipelineInput {
@@ -604,6 +605,11 @@ export async function executeArticlePipeline(
   });
   const artifactId = placeholder.artifact.id;
 
+  // #124/T4: heartbeat——reaper stuck 判定信号。pipeline 期间定期 touch。
+  // taskId 可能 undefined（ensurePipelineTask 防御性吞错时），此时不启动 heartbeat
+  // （reaper 退化按 updated_at 判定）。finally 清 interval，杜绝 phantom。
+  const stopHeartbeat = taskId !== undefined ? startHeartbeat(taskId) : null;
+
   try {
     // 步骤 4：类型分流生成（唯一 LLM）
     updateTaskProgress(db, taskId, 'pipeline_generate_article');
@@ -716,6 +722,9 @@ export async function executeArticlePipeline(
     // #142/T2-a：任务转 failed（防御性吞错，绝不掩盖原始 throw）
     failPipelineTask(db, taskId, err);
     throw err;
+  } finally {
+    // #124/T4: 清 heartbeat，避免 phantom interval
+    if (stopHeartbeat !== null) stopHeartbeat();
   }
 }
 

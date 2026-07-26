@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   failure_count INTEGER DEFAULT 0,
   loop_count INTEGER DEFAULT 0,
   max_loop_count INTEGER DEFAULT 12,
+  -- #124/T4: reaper stuck 判定 + 重试预算（033 迁移引入，fresh-DB 同步加列）
+  last_heartbeat_at TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  max_retry_count INTEGER NOT NULL DEFAULT 3,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   completed_at TEXT

@@ -219,7 +219,8 @@ export default function QuestionPoolView() {
         <div className="mt-6 flex justify-end">
           <Button
             onClick={() =>
-              navigateTo('sourceDiscovery', {
+              navigateTo('contentProduction', {
+                stage: 'sourceDiscovery',
                 selectedQuestion: selectedQuestion.questionText,
                 projectId: currentProject.id,
               })

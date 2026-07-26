@@ -3,18 +3,14 @@ import { Toaster } from '@/components/ui/toaster';
 import { cn } from '@/lib/utils';
 import LayoutShell from './components/layout/LayoutShell';
 import DashboardView from './components/dashboard/DashboardView';
-import ContentDashboardView from './components/dashboard/ContentDashboardView';
+import ContentProductionWorkbench from './components/content-production/ContentProductionWorkbench';
 import ChatInterface from './components/chat/ChatInterface';
-import DraftsView from './components/drafts/DraftsView';
 import HumanReviewView from './components/drafts/HumanReviewView';
-import AutoLearningView from './components/auto-learning/AutoLearningView';
-import AiWebBuilderView from './components/ai-web-builder/AiWebBuilderView';
+import AgentPlazaView from './components/agent-plaza/AgentPlazaView';
+import ComingSoonView from './components/coming-soon/ComingSoonView';
 import ErrorBoundary from './components/ErrorBoundary';
 import KbIngestPanel from './components/knowledge-base/KbIngestPanel';
 import KbCreateView from './components/knowledge-base/KbCreateView';
-import ArticleGenerationView from './components/article-generation/ArticleGenerationView';
-import QuestionPoolView from './components/article-generation/QuestionPoolView';
-import SourceDiscoveryView from './components/article-generation/SourceDiscoveryView';
 import type { View } from './types/domain';
 
 // review-fixup: typed boundary for kbIngest deep-link params. viewParams is
@@ -31,7 +27,8 @@ function pick<T extends string>(v: unknown, allowed: readonly T[]): T | undefine
 function KbIngestWrapper() {
   const { viewParams } = useView();
   const projectId = viewParams.projectId as number | undefined;
-  if (!projectId) return <AiWebBuilderView />;
+  // 无 projectId 时（旧 fallback 曾用 AiWebBuilderView，IA 收敛后改为 ComingSoonView）。
+  if (!projectId) return <ComingSoonView />;
   // #116: 透传 deep-link 参数到 KbIngestPanel。调用侧契约(由 #117 在 dashboard 卡片接):
   //   企业事实卡  → navigateTo('kbIngest', { projectId, initialTab: 'facts', initialFactStatus: 'confirmed' });
   //   知识条目卡  → navigateTo('kbIngest', { projectId, initialTab: 'entries' });
@@ -48,17 +45,13 @@ function KbIngestWrapper() {
 
 const viewComponents: Record<View, React.ComponentType> = {
   dashboard: DashboardView,
-  contentDashboard: ContentDashboardView,
+  contentProduction: ContentProductionWorkbench,
+  agentPlaza: AgentPlazaView,
+  comingSoon: ComingSoonView,
   aiAgent: ChatInterface,
-  drafts: DraftsView,
-  autoLearning: AutoLearningView,
-  aiWebBuilder: AiWebBuilderView,
   kbIngest: KbIngestWrapper,
   kbCreate: KbCreateView,
-  articleGeneration: ArticleGenerationView,
   humanReview: HumanReviewView,
-  questionPool: QuestionPoolView,
-  sourceDiscovery: SourceDiscoveryView,
 };
 
 // 切换视图时保持 mount，避免本地状态丢失（思考动画、创建进度等）

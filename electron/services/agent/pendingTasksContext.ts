@@ -17,10 +17,10 @@ import type {getDb} from '../../db/connection.ts';
 type Db = ReturnType<typeof getDb>;
 
 /** 未完成 task 的状态白名单（对齐 T4 recovery 范围）。 */
+// #124/T4: 'waiting_approval' 已从 TaskStatus 退役（从未被任何代码写过）。
 export const PENDING_TASK_STATUSES = [
   'running',
   'waiting_user_input',
-  'waiting_approval',
   'paused',
   'retrying',
   'failed',

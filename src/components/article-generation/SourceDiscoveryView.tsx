@@ -225,7 +225,8 @@ export default function SourceDiscoveryView() {
       <div className="mt-6 flex justify-end">
         <Button
           onClick={() =>
-            navigateTo('articleGeneration', {
+            navigateTo('contentProduction', {
+              stage: 'articleGeneration',
               selectedQuestion,
               projectId,
               adoptedSources,

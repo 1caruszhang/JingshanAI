@@ -588,11 +588,57 @@ export function registerIpcHandlers() {
     db.prepare("UPDATE agent_tasks SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?").run(validated);
   });
 
-  createHandler('agentTask:retry', (id) => {
+  createHandler('agentTask:retry', async (id) => {
     const validated = AgentTaskIdSchema.parse(id);
-    db.prepare(
-      "UPDATE agent_tasks SET status = 'retrying', failure_count = failure_count + 1, updated_at = datetime('now') WHERE id = ?",
-    ).run(validated);
+    // #124/T4: retry 接成真重派（之前是装饰按钮——只写 retrying 状态从不重派）。
+    // 走 transitionTask 状态机入口 + incrementAttemptCount，按 origin 分流重派。
+    // 与 reaper 共享 redispatchIpcTask 逻辑（reaper.ts）。
+    const {transitionTask, incrementAttemptCount, markTaskFailed} = await import('../services/agent/taskStateManager.ts');
+    const {rebuildPipelineInput, redispatchIpcTask} = await import('../services/agent/reaper.ts');
+    const {hasPendingInterrupt} = await import('../services/agent/checkpointer.ts');
+    const {runDeepAgentTask} = await import('../services/agent/geoAgentDeepAgentRuntime.ts');
+
+    try {
+      transitionTask(validated, 'retrying', {trigger: 'manual_retry'});
+    } catch (err) {
+      // 当前态不允许转 retrying（如已 completed/failed）→ 直接报错，不重派
+      throw new Error(`agentTask:retry: ${(err as Error).message}`);
+    }
+    incrementAttemptCount(validated);
+
+    const task = db.prepare('SELECT origin, project_id, user_goal FROM agent_tasks WHERE id = ?')
+      .get(validated) as {origin: string; project_id: number | null; user_goal: string} | undefined;
+    if (!task) {
+      markTaskFailed(validated, 'retry 时 task 不存在', 'manual_retry');
+      throw new Error(`agentTask:retry: task ${validated} 不存在`);
+    }
+
+    // fire-and-forget——IPC 立即返回，重派在后台跑
+    if (task.origin === 'ipc') {
+      const input = rebuildPipelineInput(validated, db);
+      if (input) {
+        void redispatchIpcTask(input);
+      } else {
+        markTaskFailed(validated, 'retry 无法重建 pipeline input', 'manual_retry');
+      }
+    } else {
+      // agent / resumed origin：带 thread state resume（若有 pending interrupt）否则 fresh 重跑
+      // 不传 resumeValue 时 graph 从当前 checkpoint 续（可能 re-trigger interrupt）；
+      // 无 pending interrupt 则视为 fresh 重跑（用原 user_goal 作为新输入）。
+      const threadId = `task-${validated}`;
+      const isResume = hasPendingInterrupt(threadId);
+      void runDeepAgentTask(
+        task.user_goal,
+        {
+          taskId: validated,
+          projectId: task.project_id ?? undefined,
+          resumeValue: isResume ? {} : undefined,
+          mainWindow,
+        },
+      ).catch((err) => {
+        console.error(`[agentTask:retry] runDeepAgentTask 失败 task ${validated}:`, err);
+      });
+    }
   });
 
   createHandler('agentTask:timeline', (id) => {
@@ -964,12 +1010,15 @@ export function registerIpcHandlers() {
 export function scanPendingInterrupts(db: ReturnType<typeof getDb>, win: BrowserWindow | null) {
   if (!win) return;
 
+  // #124/T4: 本函数只做"发现 + 推送 event"，不做 recovery——recovery 归 reaper.ts。
+  // reaper scheduler 启动时也会扫一遍 stuck task（含 pending interrupt 的），
+  // 那是 stuck 回收路径；本函数是 HITL 中断恢复的 UI 提示路径。两者正交。
   try {
     const tasks = db
       .prepare(
         `SELECT id, user_goal, status, interrupt_data_json
          FROM agent_tasks
-         WHERE status IN ('running', 'waiting_user_input', 'waiting_approval')
+         WHERE status IN ('running', 'waiting_user_input')
          ORDER BY created_at DESC`,
       )
       .all() as Array<{
@@ -980,7 +1029,10 @@ export function scanPendingInterrupts(db: ReturnType<typeof getDb>, win: Browser
     }>;
 
     for (const task of tasks) {
-      const threadId = `task-${task.user_goal.slice(0, 20).replace(/\s+/g, '_')}`;
+      // #124/T4 P0 修复：threadId 必须与 geoAgentDeepAgentRuntime.ts:162 的实际写入
+      // 格式 `task-${taskId}` 对齐。原代码用 `task-${user_goal.slice(0,20)...}` 拼接，
+      // 与 runtime 永不匹配，启动扫描事实失效。
+      const threadId = `task-${task.id}`;
       if (hasPendingInterrupt(threadId)) {
         console.log(
           `[handlers] scanPendingInterrupts: task ${task.id} has pending interrupt (thread: ${threadId})`,

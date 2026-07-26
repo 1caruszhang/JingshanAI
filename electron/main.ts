@@ -5,6 +5,7 @@ import {setApp} from './utils/paths.ts';
 import {registerIpcHandlers, setMainWindow, scanPendingInterrupts} from './ipc/handlers.ts';
 import {loadAllSkills} from './services/agent/skillRegistry.ts';
 import {getDb} from './db/connection.ts';
+import {startReaperScheduler} from './services/agent/reaperScheduler.ts';
 
 declare const __dirname: string;
 
@@ -58,6 +59,9 @@ function createWindow() {
   });
 }
 
+// #124/T4: reaper scheduler handle——app 退出时清 interval 避免 phantom。
+let stopReaper: (() => void) | null = null;
+
 app.whenReady().then(() => {
   // Validate all Skill definitions at startup — throws if any SKILL.md is malformed
   try {
@@ -69,9 +73,22 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
 
-  // #77: 启动时扫描未完成任务中的 pending interrupt
+  // #77: 启动时扫描未完成任务中的 pending interrupt（HITL 中断恢复 UI 提示路径）
   if (mainWindow) {
     scanPendingInterrupts(getDb(), mainWindow);
+  }
+
+  // #124/T4: reaper scheduler——启动时立刻跑一次（崩溃恢复）+ 每 60s 兜底 stuck
+  // 与 scanPendingInterrupts 正交：scanPendingInterrupts 只发 event 不 recovery，
+  // reaper 负责 stuck task 回收（按 origin 分流）。
+  stopReaper = startReaperScheduler();
+});
+
+app.on('before-quit', (e) => {
+  // #124/T4: 清 reaper interval，避免 phantom 阻止 quit
+  if (stopReaper) {
+    stopReaper();
+    stopReaper = null;
   }
 });
 

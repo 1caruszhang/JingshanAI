@@ -136,6 +136,7 @@ Electron Main (electron/)
 - **Tasks 面板混排**所有 task，不按 origin 区分（origin 字段给 T4 reaper 用）。
 - **mdDrivenRunner 已瘦身为单次生成函数**（`runMdDrivenSkill`，服务 title-generation）；tool_call 循环机制（toolCallLoop.ts / toolExecutors.ts / ranking skill 的 tools.md）已彻底删除。
 - **铺底座（T4 预留）**：`agent_tasks` 加了 `origin` / `parent_task_id` 列；agent 启动时只读扫项目未完成 task 注入 CEO context（`pendingTasksContext.buildPendingTasksPreamble`），**不自动恢复**——恢复归 T4。
+- **T4 recovery/retry/reaper 已落地（#124）**：三层分工——LangGraph `RetryPolicy`（node 级瞬时错误，配置拆 follow-up）+ Checkpointer（task 级崩溃恢复 seam）+ 自建 reaper（兜底 stuck）。`taskStateManager.transitionTask` 是 agent_tasks 状态机唯一入口（6 活跃流转态 + 转换图 + 事务）；`heartbeat` setInterval 30s touch `last_heartbeat_at`；`reaper` 按 origin 分流——IPC task（确定性）max_retry_count 内自动重派 pipeline，agent task（非确定性）直接标 failed 靠 pendingTasksContext + retry IPC 手动；scheduler 启动时 + 60s 兜底扫。`scanPendingInterrupts` threadId bug（#124 P0）已修。retry IPC 接成真重派。详见 `electron/services/agent/README.md`。
 
 设计权威：[ADR-0001](docs/adr/0001-dual-path-article-pipeline-convergence.md) · spec #141 · wayfinder map #120。
 
@@ -199,7 +200,7 @@ Single-context layout — `CONTEXT.md` at repo root + `docs/adr/` for architectu
 | ⚠️ 骨架 | Phase 1（仪表盘）、Phase 5（Hybrid Retrieval）、Phase 10（发布/可见性） |
 | ❌ 未实现 | Phase 11（反思学习）、Phase 12（测试/打包） |
 
-Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。**T2 双路径收敛（#141–#146）已落地**：聊天框 agent 与 Dashboard IPC 按钮收敛为同一个 `executeArticlePipeline` 的两个入口，共享 task 生命周期与 `transitionArticle` 状态机；ContentAgent 通过 `commit_article` 调 pipeline，IPC 路径自建 origin='ipc' task，两入口产出都落库且在任务面板混排可见。下一优先级为 Phase 10（发布计划与豆包可见性检测），其 Agent 侧暂停卡片（`publish.plan`）已在 Phase 9 runtime 中就绪，缺 publish_records 持久化与 VisibilityChecker 真实接入；T4 recovery/reaper（agent 恢复 failed task、reaper 扫超时）已在 T2 铺好 origin/parent_task_id 列底座。
+Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。**T2 双路径收敛（#141–#146）已落地**：聊天框 agent 与 Dashboard IPC 按钮收敛为同一个 `executeArticlePipeline` 的两个入口，共享 task 生命周期与 `transitionArticle` 状态机；ContentAgent 通过 `commit_article` 调 pipeline，IPC 路径自建 origin='ipc' task，两入口产出都落库且在任务面板混排可见。**T4 recovery/retry/reaper（#124）已落地**：三层分工（RetryPolicy/Checkpointer/reaper）+ transitionTask 状态机 + heartbeat + 按 origin 分流回收 + scanPendingInterrupts P0 修复 + retry IPC 接真重派。下一优先级为 Phase 10（发布计划与豆包可见性检测），其 Agent 侧暂停卡片（`publish.plan`）已在 Phase 9 runtime 中就绪，缺 publish_records 持久化与 VisibilityChecker 真实接入。
 
 ## 注意事项
 
