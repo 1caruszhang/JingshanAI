@@ -9,6 +9,7 @@ import type {
   ArticleReview,
   ArticleType,
   BrandConfig,
+  GeoFlowStageStatus,
   ChatMessage,
   EnterpriseFact,
   FactReviewIntent,
@@ -16,6 +17,7 @@ import type {
   InterruptDecision,
   Project,
   PublishRecord,
+  PublishStatus,
   QuestionPoolItem,
   RankingArticleParams,
   ReflectionHypothesis,
@@ -78,17 +80,52 @@ interface PublishPlanInput {
 }
 
 /**
- * publish:execute 入参（#125/T5-impl）。
+ * publish:execute 入参（#125/T5-impl + T7/#130 channel_type 分流）。
  *
- * approve 之后的新一步：UI 填占位 URL（本地预览）或真实 URL（远端推送回执），
- * service 内 transitionPublish('published') 写 4 列 + fire-and-forget 触发
- * runVisibilityCheck。真实外部推送留 `// TODO(T7): external push` seam。
+ * approve 之后的新一步。按 channel_type 分流：
+ *   - chaojimeijie：委托 publisher（OSS 预览 + 建订单 + pending→publishing），publishedUrl 可省
+ *   - legacy（doubao/website 等）：UI 填占位 URL 或真实回执，publishedUrl 必填
+ *
+ * T7 已接通真实外部推送（超级媒介 publisher via publisherRegistry）。
  */
 interface PublishExecuteInput {
   publishRecordId: number;
-  publishedUrl: string;
+  /** legacy 渠道必填；chaojimeijie 渠道由 publisher 产 URL，可省。 */
+  publishedUrl?: string;
   externalId?: string;
   actualPrice?: number;
+}
+
+/**
+ * publish:run 入参（#154/T1，对齐 pipeline:run 哲学）。
+ *
+ * 单 IPC 一次调用把一篇已审核通过的文章分发到多个超级媒介资源。后端事务 plan
+ * + per-record execute + 结构化结果返回；前端拿 results 直接渲染时间轴。
+ */
+interface PublishRunInput {
+  artifactId: number;
+  projectId: number;
+  /** 用户在 UI 选中的媒体列表（resources 来自 chaojimeijieApi.listResources）。 */
+  resources: Array<{
+    resourceId: number;
+    name: string;
+    channelType: string;
+    price?: number;
+  }>;
+}
+
+/**
+ * publish:run 返回值：每条 record 的最终状态（#154/T1）。
+ *
+ * status='publishing' 表示已提交到 publisher（等轮询转 published）；
+ * status='failed' 时 reason 给出可读原因。前端据 results 渲染时间轴。
+ */
+interface PublishRunResult {
+  results: Array<{
+    recordId: number;
+    status: PublishStatus;
+    reason?: string;
+  }>;
 }
 
 export interface IpcChannels {
@@ -227,6 +264,38 @@ export interface IpcChannels {
   'publish:approve': (params: {publishRecordIds: number[]; approved: boolean}) => void;
   'publish:execute': (params: PublishExecuteInput) => PublishRecord;
   'publish:status': (publishRecordId: number) => PublishRecord | null;
+  // #154/T1：单 IPC 批量分发（事务 plan + per-record execute + 结构化结果）
+  'publish:run': (params: PublishRunInput) => Promise<PublishRunResult>;
+
+  // 超级媒介：列出可选媒体资源（广场「超级媒介」分区下半区数据源）
+  // 字段从后端 MediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
+  // 凭据缺失或 API 失败时 handler 兜底返回 {total: 0, items: []}，不抛错。
+  'chaojimeijie:listResources': (opts?: {page?: number; size?: number}) => {
+    total: number;
+    items: Array<{
+      id: number;
+      name: string;
+      price: number;
+      channelType: number | null;
+      publishedRate: number | null;
+      newsSource: number | null;
+      recordSituation: number | null;
+      status: number;
+    }>;
+  };
+
+  // 超级媒介：推荐资源（T4 / #157 审核后推荐区数据源）
+  // 复用 selectResource 的硬筛 + 预排逻辑（hardFilter + preSort），按
+  // 「行业匹配 + price ASC + pcWeight DESC」产排序候选，取前 N（默认 5）作为推荐。
+  // 不调 LLM（推荐是列表场景，避免每次审核页渲染都触发模型调用；单选才走 LLM）。
+  // 返回 recommendedIds：用户在 UI 据此标记「推荐」badge；resources 全量仍由
+  // chaojimeijie:listResources 单独拉取（T3 广场 / T4 推荐区共享同一渲染层）。
+  // 凭据缺失/不可用时兜底返回空数组，不抛错——前端隐藏推荐区即可。
+  'chaojimeijie:recommendResources': (params: {
+    artifactId: number;
+    projectId: number;
+    limit?: number;
+  }) => number[];
 
   // 可见性
   'visibility:check': (params: {publishRecordId: number; query?: string}) => VisibilityCheck;
@@ -305,6 +374,10 @@ export interface IpcChannels {
     /** 复用既有 agent_tasks.id（聊天框入口传，Dashboard 入口不传→pipeline 自建）。 */
     taskId?: number;
   }) => ArticleGenerateResult;
+
+  // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
+  // 单一入口并行复用各领域 repository，返回 7 段聚合状态，避免前端 N+1 查询。
+  'geoflow:stageStatus': (projectId: number) => GeoFlowStageStatus[];
 
   // 窗口
   'window:minimize': () => void;

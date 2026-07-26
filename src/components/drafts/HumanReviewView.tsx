@@ -10,6 +10,7 @@ import {cn} from '@/lib/utils';
 import type {AgentArtifact, ArticleArtifactMeta, ArticleClaim, ArticleClaimSource, ArticleReview} from '@/types/domain';
 import ClaimCard from './ClaimCard';
 import ReviewBadge from './ReviewBadge';
+import RecommendedDistribution from './RecommendedDistribution';
 import {ArrowLeft, Loader2, CheckCircle2, XCircle, Edit2, Save, ShieldCheck, Sparkles} from 'lucide-react';
 
 interface ArticleDetail {
@@ -345,6 +346,24 @@ export default function HumanReviewView() {
                 )}
               </TabsContent>
             </Tabs>
+          </div>
+        </div>
+      )}
+
+      {/* T4 / #157：审核通过后的推荐分发区（review_status === 'approved' 才显示）。
+          放在主内容下方，max-height + 内部滚动避免挤掉文章内容；未通过时不渲染。 */}
+      {data && data.meta.status === 'approved' && (
+        <div
+          className={cn(
+            'flex-shrink-0 max-h-[45vh] overflow-y-auto border-t',
+            cls('border-gray-200 bg-gray-50', 'border-zinc-800 bg-[#111113]'),
+          )}
+        >
+          <div className="px-6 pb-6">
+            <RecommendedDistribution
+              artifactId={data.artifact.id}
+              projectId={data.artifact.project_id}
+            />
           </div>
         </div>
       )}

@@ -1,17 +1,23 @@
 /**
- * Agent 广场视图。
+ * 广场视图。
  *
- * 双区网格布局：上半区是子 Agent 卡片（7 个：5 ready + 2 planned），下半区是 Skill
- * 卡片（18 个）。两区通过 owner tag 颜色视觉互联——Skill 卡片的归属色与对应 Agent
- * 卡片的头部色条一致。
+ * 三区网格布局：
+ *   1. 子 Agent 卡片（7 个：5 ready + 2 planned）
+ *   2. 超级媒介分发渠道（已用渠道聚合 + 可选媒体资源实时拉取）
+ *   3. Skill 卡片（18 个）
  *
- * 数据源：./catalog.ts（静态写死，基于真实 AGENT.md / SKILL.md frontmatter）。
+ * 一、三区通过 owner tag 颜色视觉互联——Skill 卡片的归属色与对应 Agent 卡片的
+ * 头部色条一致。第二区（超级媒介）数据来自 publish_records 与超级媒介 API。
+ *
+ * 数据源：./catalog.ts（静态写死，基于真实 AGENT.md / SKILL.md frontmatter）+
+ * ChaojimeijieSection（动态 IPC）。
  */
 import {cn} from '@/lib/utils';
 import {useTheme} from '@/hooks/use-theme';
 import {AGENTS, SKILLS} from './catalog';
 import AgentCard from './AgentCard';
 import SkillCard from './SkillCard';
+import ChaojimeijieSection from './ChaojimeijieSection';
 
 export default function AgentPlazaView() {
   const {t, cls} = useTheme();
@@ -27,7 +33,7 @@ export default function AgentPlazaView() {
       {/* 标题 */}
       <div>
         <h1 className={cn('text-3xl font-bold tracking-tight', cls('text-gray-900', 'text-white'))}>
-          {t.agentPlazaTitle ?? 'Agent 广场'}
+          {t.agentPlazaTitle}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t.agentPlazaSubtitle ?? '查看 GEO Agent 体系下的子 Agent 与 Skill，了解它们的能力与相互依赖。'}
@@ -49,6 +55,9 @@ export default function AgentPlazaView() {
           ))}
         </div>
       </section>
+
+      {/* 超级媒介分发渠道区 */}
+      <ChaojimeijieSection />
 
       {/* Skill 区 */}
       <section>

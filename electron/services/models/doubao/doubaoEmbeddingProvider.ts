@@ -126,6 +126,16 @@ async function callEmbeddings(
   texts: string[],
   instructions: string | undefined,
 ): Promise<EmbeddingResult> {
+  // 空串守卫：空/空白文本会让多模态端点报 `input[0].text` MissingParameter，
+  // 标准端点也会 400。这里提前拒绝，给出可定位的错误而非透传上游 400。
+  const emptyText = texts.find((t) => !t || !t.trim());
+  if (emptyText !== undefined) {
+    throw new Error(
+      'embedText: empty input not allowed (got empty/whitespace string). ' +
+        'Callers should skip embedding when query is empty.',
+    );
+  }
+
   const {model, isMultimodal} = getConfig();
 
   if (isMultimodal) {

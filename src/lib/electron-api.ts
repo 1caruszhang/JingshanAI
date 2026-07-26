@@ -184,6 +184,17 @@ export const publishApi = {
     api.invoke('publish:execute', params),
   status: (publishRecordId: number) =>
     api.invoke('publish:status', publishRecordId),
+  // #154/T1：单 IPC 批量分发（事务 plan + per-record execute + 结构化结果）
+  run: (params: Parameters<IpcChannels['publish:run']>[0]) =>
+    api.invoke('publish:run', params),
+};
+
+export const chaojimeijieApi = {
+  listResources: (opts?: Parameters<IpcChannels['chaojimeijie:listResources']>[0]) =>
+    api.invoke('chaojimeijie:listResources', opts),
+  // #157/T4：审核后推荐区数据源（服务端硬筛 + 预排，返回推荐资源 id 列表）
+  recommendResources: (params: Parameters<IpcChannels['chaojimeijie:recommendResources']>[0]) =>
+    api.invoke('chaojimeijie:recommendResources', params),
 };
 
 export const visibilityApi = {
@@ -220,6 +231,15 @@ export const articleApi = {
 export const pipelineApi = {
   run: (params: Parameters<IpcChannels['pipeline:run']>[0]) =>
     api.invoke('pipeline:run', params),
+};
+
+/**
+ * GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
+ * 单一入口返回 7 段聚合状态，前端用条件轮询刷新。
+ */
+export const geoflowApi = {
+  stageStatus: (projectId: number) =>
+    api.invoke('geoflow:stageStatus', projectId),
 };
 
 export const questionApi = {

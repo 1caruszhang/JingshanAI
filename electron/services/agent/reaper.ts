@@ -4,7 +4,7 @@
  * #124/T4: stuck task 兜底扫描 + 回收。三层分工的第三层：
  *   - LangGraph RetryPolicy：node 级瞬时错误（LLM 429/超时）
  *   - LangGraph Checkpointer：task 级崩溃恢复（thread state，本票只铺 read seam）
- *   - reaper（本模块）：兜底 stuck 检测 + 按 origin 分流回收
+ *   - reaper（本模块）：兜底 stuck 检测 + 清理
  *
  * ## 扫描策略
  *
@@ -16,20 +16,19 @@
  * 默认阈值 5min。heartbeat 30s touch，5min 内应有 ~10 次 touch；超过阈值未 touch
  * 即视为 stuck（LLM hang / 死循环 / 进程崩溃后未清 interval）。
  *
- * ## 回收动作（按 origin 区分）
+ * ## 回收动作（统一标 failed，不自动重派）
  *
- * - origin='ipc' 且 attempt_count < max_retry_count（确定性 task，可重放）：
- *     1. transitionTask(→'retrying', trigger='reaper_stuck')
- *     2. 旧 artifact → safeTransitionArticle(→'failed')（终态旧产出）
- *     3. incrementAttemptCount
- *     4. fire-and-forget executeArticlePipeline(原 input 重建)
- *   input 不可重建（缺字段）→ 直接走 failed 分支（不冒险重派）
- * - origin='ipc' 且 attempt_count >= max_retry_count（重试预算耗尽）：
- *     transitionTask(→'failed') + 旧 artifact safeTransitionArticle(→'failed')
- * - origin='agent'（任何 attempt_count，非确定性 CEO 对话流）：
- *     transitionTask(→'failed') — 不自动重派，靠 pendingTasksContext 给 CEO 上下文
- *     + 用户手动 retry IPC 恢复。盲重派 CEO 风险（重复决策 / 重复消耗 token）高于价值。
- * - origin='resumed'：按 agent 路径处理（标 failed，不重派）。
+ * 历史设计（#124/T4）曾对 origin='ipc' 的 stuck task 自动重派 executeArticlePipeline。
+ * 但实践发现：生成环境本身有问题时（缺 confirmed facts / LLM 报错 / 配置缺失），
+ * 重派会反复制造垃圾稿件——每次重启 Electron 都触发一次自动生成。用户报告
+ * 「每次刷新都生成一篇文档」即此问题。
+ *
+ * 新策略：reaper 只负责清理——所有 stuck task 统一 markTaskFailed(→'failed') +
+ * 终态化关联 artifact。恢复交由用户手动点 retry IPC（retry 路径仍复用本模块
+ * 的 rebuildPipelineInput + redispatchIpcTask，但只在用户显式触发时调用）。
+ *
+ * 另外 reapOrphanGeneratingArtifacts 清理孤儿 generating artifact（进程崩溃/
+ * 手动关闭等场景下 pipeline catch 没机会执行，artifact 卡在 'generating'）。
  *
  * ## 与 riskGate 的关系
  *
@@ -45,10 +44,7 @@ import type {getDb as getDbType} from '../../db/connection.ts';
 import {
   ACTIVE_TASK_STATUSES,
   getRetryBudget,
-  incrementAttemptCount,
   markTaskFailed,
-  safeTransitionTask,
-  transitionTask,
 } from './taskStateManager.ts';
 import {safeTransition} from '../article/articleWorkflowService.ts';
 
@@ -65,8 +61,6 @@ export interface ScanOptions {
   db?: Db;
   /** 可注入 now（测试用）。 */
   now?: () => Date;
-  /** 可注入 redispatch（测试用，避免真跑 executeArticlePipeline）。 */
-  redispatch?: typeof redispatchIpcTask;
 }
 
 /** 扫到的 stuck task 描述。 */
@@ -119,11 +113,9 @@ export function scanStuckTasks(opts: ScanOptions = {}): StuckTask[] {
 /** 单 task 回收结果。 */
 export interface ReapResult {
   taskId: number;
-  action: 'redispatched' | 'failed_budget_exhausted' | 'failed_agent_origin' |
-          'failed_input_unrebuildable' | 'failed_unknown_origin' | 'skipped';
+  action: 'failed_budget_exhausted' | 'failed_agent_origin' |
+          'failed_unknown_origin' | 'skipped';
   artifactId?: number;
-  /** 重建的 pipeline input（仅 redispatched 时有）。 */
-  rebuiltInput?: unknown;
   error?: string;
 }
 
@@ -134,10 +126,9 @@ export interface ReapResult {
  */
 export async function reapTask(
   taskId: number,
-  opts: {db?: Db; redispatch?: typeof redispatchIpcTask} = {},
+  opts: {db?: Db} = {},
 ): Promise<ReapResult> {
   const db = opts.db ?? getDb();
-  const redispatch = opts.redispatch ?? redispatchIpcTask;
 
   // 读 task 基本信息（origin / retry budget）
   let task: {origin: string; attemptCount: number; maxRetryCount: number; artifactId: number | null};
@@ -171,44 +162,15 @@ export async function reapTask(
     safeTransition(artifactId, {status: 'failed'}, {trigger: 'reaper_stuck'}, db);
   };
 
-  // 分流：origin='ipc' 且预算未耗尽 → 尝试重派
-  if (task.origin === 'ipc' && task.attemptCount < task.maxRetryCount) {
-    // 先标 retrying（合法转换：running/waiting_user_input/paused → retrying 都允许）
-    try {
-      transitionTask(taskId, 'retrying', {trigger: 'reaper_stuck', currentObjective: 'reaper 自动重派'}, db);
-    } catch (err) {
-      // 转换失败（如并发已改态）→ 直接 failed 兜底
-      markTaskFailed(taskId, `reaper 转换 retrying 失败：${(err as Error).message}`, 'reaper_stuck', db);
-      failArtifact(task.artifactId);
-      return {taskId, action: 'failed_budget_exhausted', artifactId: task.artifactId ?? undefined, error: (err as Error).message};
-    }
-
-    failArtifact(task.artifactId);
-    incrementAttemptCount(taskId, db);
-
-    // 尝试重建 input + 重派
-    try {
-      const input = rebuildPipelineInput(taskId, db);
-      if (!input) {
-        markTaskFailed(taskId, 'reaper 无法重建 pipeline input（metadata 缺字段）', 'reaper_stuck', db);
-        return {taskId, action: 'failed_input_unrebuildable', artifactId: task.artifactId ?? undefined};
-      }
-      // fire-and-forget——reaper 不等待重派结果（重派会再次 heartbeat + 自己写终态）。
-      // 若重派自身失败（如网络异常），它自己会写 failed 终态；reaper 下一次 pass 会扫到。
-      // 这里只负责"启动重派" + 立即返回 redispatched。
-      void redispatch(input).catch((redispatchErr) => {
-        // 防御性兜底：redispatch 抛错但没自己写终态 → 标 failed（防止留 retrying 僵尸）
-        console.error(`[reaper] redispatch 抛错 task ${taskId}：`, redispatchErr);
-        markTaskFailed(taskId, `reaper 重派失败：${(redispatchErr as Error).message}`, 'reaper_stuck', db);
-      });
-      return {taskId, action: 'redispatched', artifactId: task.artifactId ?? undefined, rebuiltInput: input};
-    } catch (err) {
-      markTaskFailed(taskId, `reaper 重建 input 抛错：${(err as Error).message}`, 'reaper_stuck', db);
-      return {taskId, action: 'failed_input_unrebuildable', artifactId: task.artifactId ?? undefined, error: (err as Error).message};
-    }
-  }
-
-  // origin='ipc' 预算耗尽 / origin='agent' / origin='resumed' / 未知 origin → 标 failed
+  // 所有 stuck task 统一标 failed——不再自动重派。
+  //
+  // 历史设计（#124/T4）曾对 origin='ipc' 且 attempt_count < max_retry_count 的
+  // stuck task 自动重派 executeArticlePipeline。但实践发现：生成环境本身有问题时
+  // （缺 confirmed facts / LLM 报错 / 配置缺失），重派会反复制造垃圾稿件——每次
+  // 重启 Electron 都触发一次自动生成。用户报告「每次刷新都生成一篇文档」即此问题。
+  //
+  // 新策略：reaper 只负责清理（标 failed + 终态化 artifact），恢复交由用户手动点
+  // retry IPC。彻底杜绝自动重派副作用。
   let action: ReapResult['action'];
   if (task.origin === 'ipc') {
     action = 'failed_budget_exhausted';
@@ -233,7 +195,7 @@ export async function runReaperPass(opts: ScanOptions = {}): Promise<ReaperPassR
   const results: ReapResult[] = [];
   for (const s of stuck) {
     try {
-      const r = await reapTask(s.taskId, {db: opts.db, redispatch: opts.redispatch});
+      const r = await reapTask(s.taskId, {db: opts.db});
       results.push(r);
     } catch (err) {
       // reapTask 内部已 try/catch，这里防御性兜底
@@ -244,28 +206,73 @@ export async function runReaperPass(opts: ScanOptions = {}): Promise<ReaperPassR
       });
     }
   }
-  return summarize(results);
+  // 清理孤儿 generating artifact：进程崩溃/手动关闭等场景下，pipeline 的 catch
+  // 分支没机会执行，artifact 卡在 'generating' 而 task 已是终态或不存在。这些
+  // 孤儿会被 scanStuckTasks 漏掉（它只扫活跃 task），这里单独扫一次。
+  const orphanArtifactsReaped = reapOrphanGeneratingArtifacts(opts.db);
+  return {...summarize(results), orphanArtifactsReaped};
 }
 
 /** reaper pass 汇总。 */
 export interface ReaperPassResult {
   scanned: number;
-  redispatched: number;
   failed: number;
   skipped: number;
   results: ReapResult[];
+  /** 本次 pass 清理的孤儿 generating artifact 数。 */
+  orphanArtifactsReaped: number;
 }
 
-function summarize(results: ReapResult[]): ReaperPassResult {
-  let redispatched = 0;
+function summarize(results: ReapResult[]): Omit<ReaperPassResult, 'orphanArtifactsReaped'> {
   let failed = 0;
   let skipped = 0;
   for (const r of results) {
-    if (r.action === 'redispatched') redispatched++;
-    else if (r.action.startsWith('failed_')) failed++;
+    if (r.action.startsWith('failed_')) failed++;
     else skipped++;
   }
-  return {scanned: results.length, redispatched, failed, skipped, results};
+  return {scanned: results.length, failed, skipped, results};
+}
+
+/**
+ * 清理孤儿 generating artifact。
+ *
+ * pipeline 正常失败时 catch 分支会 safeTransition(artifact, →failed)；但进程崩溃 /
+ * 手动关闭 Electron 等场景下 catch 没机会执行，artifact 卡在 'generating'。这些孤儿
+ * 不会被 scanStuckTasks 扫到（它只扫活跃 task），DraftsView 永远显示「生成中」。
+ *
+ * 本函数扫所有 status='generating' 的 article artifact，凡对应的 task 不在活跃态
+ * （或 task 不存在）就标 failed。事务内执行，单 artifact 失败不阻断其他。
+ */
+export function reapOrphanGeneratingArtifacts(db: Db = getDb()): number {
+  // 找所有 generating 的 article artifact，LEFT JOIN 它们的 task。
+  // task 不存在（task_id NULL 或行被删）OR task 不在活跃态 → 孤儿。
+  const orphans = db
+    .prepare(
+      `SELECT a.id AS artifactId
+       FROM agent_artifacts a
+       LEFT JOIN agent_tasks t ON t.id = a.task_id
+       WHERE a.artifact_type = 'article'
+         AND a.status = 'generating'
+         AND (t.id IS NULL OR t.status NOT IN (${ACTIVE_TASK_STATUSES.map(() => '?').join(', ')}))`,
+    )
+    .all(...ACTIVE_TASK_STATUSES) as Array<{artifactId: number}>;
+
+  if (orphans.length === 0) return 0;
+
+  let reaped = 0;
+  for (const {artifactId} of orphans) {
+    try {
+      safeTransition(artifactId, {status: 'failed'}, {trigger: 'reaper_orphan_generating'}, db);
+      reaped++;
+    } catch (err) {
+      // safeTransition 内部已 try/catch 吞错，这里防御性兜底
+      console.warn(`[reaper] reapOrphanGeneratingArtifacts: artifact ${artifactId} 清理失败:`, err);
+    }
+  }
+  if (reaped > 0) {
+    console.info(`[reaper] 清理了 ${reaped} 个孤儿 generating artifact`);
+  }
+  return reaped;
 }
 
 /**

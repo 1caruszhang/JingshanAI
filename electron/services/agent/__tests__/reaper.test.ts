@@ -287,13 +287,7 @@ describe('scanStuckTasks — 阈值判定', () => {
 // ── reapTask — origin 分流 ─────────────────────────────────────────────────
 
 describe('reapTask — origin 分流', () => {
-  it('origin=ipc + 预算未耗尽 → 自动重派（标 retrying + 终态旧 artifact + redispatch）', async () => {
-    let redispatchCalled = false;
-    let redispatchInput: unknown = null;
-    const mockRedispatch = async (input: unknown) => {
-      redispatchCalled = true;
-      redispatchInput = input;
-    };
+  it('origin=ipc + 预算未耗尽 → 直接 failed（不再自动重派，避免反复生成垃圾稿件）', async () => {
     const db = makeDb({
       tasks: [{
         id: 1, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
@@ -309,22 +303,20 @@ describe('reapTask — origin 分流', () => {
       }],
     });
 
-    const result = await reapTask(1, {db, redispatch: mockRedispatch});
+    const result = await reapTask(1, {db});
 
-    assert.equal(result.action, 'redispatched');
-    assert.equal(redispatchCalled, true);
-    assert.deepEqual(redispatchInput, {projectId: 1, articleType: 'ranking', targetQuestion: 'Q1'});
-    // task 标 retrying + attempt_count 自增
+    // 新策略：不再自动重派，统一标 failed
+    assert.equal(result.action, 'failed_budget_exhausted');
     const t = (db as any).tasks.find((x: MockTask) => x.id === 1);
-    assert.equal(t.status, 'retrying');
-    assert.equal(t.attempt_count, 1);
+    assert.equal(t.status, 'failed');
+    // attempt_count 不再自增（没有重派动作）
+    assert.equal(t.attempt_count, 0);
     // 旧 artifact 终态化
     const a = (db as any).artifacts.find((x: MockArtifact) => x.id === 100);
     assert.equal(a.status, 'failed');
   });
 
-  it('origin=ipc + 预算耗尽 → failed（不再重派）', async () => {
-    let redispatchCalled = false;
+  it('origin=ipc + 预算耗尽 → failed', async () => {
     const db = makeDb({
       tasks: [{
         id: 2, status: 'running', origin: 'ipc', attempt_count: 3, max_retry_count: 3,
@@ -336,19 +328,14 @@ describe('reapTask — origin 分流', () => {
       }],
     });
 
-    const result = await reapTask(2, {
-      db,
-      redispatch: async () => { redispatchCalled = true; },
-    });
+    const result = await reapTask(2, {db});
 
     assert.equal(result.action, 'failed_budget_exhausted');
-    assert.equal(redispatchCalled, false, '预算耗尽不应重派');
     const t = (db as any).tasks.find((x: MockTask) => x.id === 2);
     assert.equal(t.status, 'failed');
   });
 
   it('origin=agent → 直接 failed（不重派，靠 pendingTasksContext 给上下文）', async () => {
-    let redispatchCalled = false;
     const db = makeDb({
       tasks: [{
         id: 3, status: 'running', origin: 'agent', attempt_count: 0, max_retry_count: 3,
@@ -356,35 +343,10 @@ describe('reapTask — origin 分流', () => {
       }],
     });
 
-    const result = await reapTask(3, {
-      db,
-      redispatch: async () => { redispatchCalled = true; },
-    });
+    const result = await reapTask(3, {db});
 
     assert.equal(result.action, 'failed_agent_origin');
-    assert.equal(redispatchCalled, false, 'agent task 不应自动重派');
     const t = (db as any).tasks.find((x: MockTask) => x.id === 3);
-    assert.equal(t.status, 'failed');
-  });
-
-  it('origin=ipc + 预算未耗尽但 input 不可重建 → failed_input_unrebuildable', async () => {
-    let redispatchCalled = false;
-    const db = makeDb({
-      tasks: [{
-        id: 4, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-        last_heartbeat_at: OLD, updated_at: OLD, project_id: 1, user_goal: 'g',
-      }],
-      // 无 artifact / 无 meta → rebuildPipelineInput 返回 null
-    });
-
-    const result = await reapTask(4, {
-      db,
-      redispatch: async () => { redispatchCalled = true; },
-    });
-
-    assert.equal(result.action, 'failed_input_unrebuildable');
-    assert.equal(redispatchCalled, false);
-    const t = (db as any).tasks.find((x: MockTask) => x.id === 4);
     assert.equal(t.status, 'failed');
   });
 });
@@ -444,7 +406,7 @@ describe('rebuildPipelineInput — 从 meta 重建', () => {
 // ── runReaperPass ────────────────────────────────────────────────────────────
 
 describe('runReaperPass — 汇总 + 单 task 失败不阻断', () => {
-  it('多 task 并发回收，汇总 scanned/redispatched/failed/skipped', async () => {
+  it('多 task 并发回收，统一标 failed（不重派）', async () => {
     const db = makeDb({
       tasks: [
         {id: 1, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
@@ -458,48 +420,14 @@ describe('runReaperPass — 汇总 + 单 task 失败不阻断', () => {
                support_article_type: null, target_question: 'Q'}],
     });
 
-    const result = await runReaperPass({
-      db,
-      now: () => NOW,
-      redispatch: async () => {/* noop */},
-    } as any);
+    const result = await runReaperPass({db, now: () => NOW});
 
+    // 新策略：所有 stuck task 统一标 failed，不再 redispatch
     assert.equal(result.scanned, 2);
-    assert.equal(result.redispatched, 1, 'task 1 IPC 重派');
-    assert.equal(result.failed, 1, 'task 2 agent 标 failed');
+    assert.equal(result.failed, 2, '两个 task 都标 failed');
     assert.equal(result.skipped, 0);
-  });
-
-  it('redispatch 自身抛错时，reaper fire-and-forget 异步兜底标 failed', async () => {
-    // redispatch 是 fire-and-forget：reapTask 立即返回 redispatched，
-    // 但 redispatch promise 的 .catch 会异步触发 markTaskFailed。
-    // 本测试验证：(1) reapTask 立即返回 redispatched（不等 redispatch）
-    //             (2) 异步 .catch 执行后 task 被标 failed
-    const db = makeDb({
-      tasks: [
-        {id: 10, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-         last_heartbeat_at: OLD, updated_at: OLD, project_id: 1, user_goal: 'g'},
-      ],
-      artifacts: [{id: 1000, task_id: 10, artifact_type: 'article', project_id: 1,
-                   status: 'generating', review_status: 'pending'}],
-      metas: [{artifact_id: 1000, project_id: 1, article_strategy_type: 'ranking_article',
-               support_article_type: null, target_question: 'Q'}],
-    });
-
-    // 注入会抛错的 redispatch
-    const result = await runReaperPass({
-      db,
-      now: () => NOW,
-      redispatch: async () => { throw new Error('network down'); },
-    } as any);
-
-    // (1) reapTask 立即返回 redispatched（不等 redispatch 完成）
-    assert.equal(result.scanned, 1);
-    assert.equal(result.redispatched, 1, 'fire-and-forget 立即算 redispatched');
-
-    // (2) 等一个 microtask 让 .catch 异步执行
-    await new Promise((r) => setTimeout(r, 10));
-    const t = (db as any).tasks.find((x: MockTask) => x.id === 10);
-    assert.equal(t.status, 'failed', 'redispatch .catch 异步触发 markTaskFailed');
+    // 旧 artifact 终态化
+    const a = (db as any).artifacts.find((x: MockArtifact) => x.id === 100);
+    assert.equal(a.status, 'failed');
   });
 });

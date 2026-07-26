@@ -6,6 +6,7 @@ import {registerIpcHandlers, setMainWindow, scanPendingInterrupts} from './ipc/h
 import {loadAllSkills} from './services/agent/skillRegistry.ts';
 import {getDb} from './db/connection.ts';
 import {startReaperScheduler} from './services/agent/reaperScheduler.ts';
+import {startChaojimeijiePollerScheduler} from './services/publish/chaojimeijie/chaojimeijiePoller.ts';
 
 declare const __dirname: string;
 
@@ -61,8 +62,10 @@ function createWindow() {
 
 // #124/T4: reaper scheduler handle——app 退出时清 interval 避免 phantom。
 let stopReaper: (() => void) | null = null;
+// T7/#130: chaojimeijie 订单轮询 scheduler handle——同理退出时清 interval。
+let stopChaojimeijiePoller: (() => void) | null = null;
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Validate all Skill definitions at startup — throws if any SKILL.md is malformed
   try {
     const skills = loadAllSkills();
@@ -82,6 +85,107 @@ app.whenReady().then(() => {
   // 与 scanPendingInterrupts 正交：scanPendingInterrupts 只发 event 不 recovery，
   // reaper 负责 stuck task 回收（按 origin 分流）。
   stopReaper = startReaperScheduler();
+
+  // T7/#130: chaojimeijie 订单轮询——每 5 分钟扫 status='publishing' 的 chaojimeijie
+  // 记录，批量查 /media/order/query，命中 status=4 转 published + 触发 visibility。
+  // 与 reaper 正交：reaper 扫 agent_tasks，本 scheduler 扫 publish_records。
+  stopChaojimeijiePoller = startChaojimeijiePollerScheduler();
+
+  // E2E 测试模式（NODE_ENV=e2e + E2E_MOCK_PUBLISHER=1）：注入 mock publisher +
+  // mock poller，避免 E2E 触发真实付费订单/OSS 上传。生产构建（NODE_ENV 未设或
+  // production）此块不执行。mock publisher 走 pending→publishing 写假 order_sn，
+  // mock poller pass 立即把所有 publishing 的 chaojimeijie 记录转 published。
+  if (process.env.NODE_ENV === 'e2e' && process.env.E2E_MOCK_PUBLISHER === '1') {
+    const {overrideRegistry} = await import('./services/publish/publisherRegistry.ts');
+    const {transitionPublish, safeTransitionPublish} = await import(
+      './services/publish/publishWorkflowService.ts'
+    );
+    const db = getDb();
+    overrideRegistry(
+      new Map([
+        [
+          'chaojimeijie',
+          {
+            channelType: 'chaojimeijie',
+            publish: async (input: {publishRecordId: number; artifactId: number; projectId: number; title: string}) => {
+              const orderSn = `e2e-mock-${input.publishRecordId}-${Date.now()}`;
+              const previewUrl = 'https://oss.jingshanai.com/e2e-mock-preview.html';
+              transitionPublish(input.publishRecordId, 'publishing', {trigger: 'e2e_mock'}, db);
+              db.prepare(
+                `UPDATE publish_records SET order_sn = ?, resource_id = ?, preview_url = ? WHERE id = ?`,
+              ).run(orderSn, 999, previewUrl, input.publishRecordId);
+              return {partnerSn: 'E2E-MOCK', orderSn, previewUrl, resourceId: 999};
+            },
+          },
+        ],
+      ]),
+    );
+    // 替换真实 poller 为 mock：5s 一次扫 publishing 的 chaojimeijie 记录 → 立即转 published
+    stopChaojimeijiePoller();
+    stopChaojimeijiePoller = startChaojimeijiePollerScheduler({
+      intervalMs: 5_000,
+      passRunner: async () => {
+        const rows = db
+          .prepare(
+            `SELECT id, order_sn FROM publish_records WHERE status = 'publishing' AND channel_type = 'chaojimeijie'`,
+          )
+          .all() as {id: number; order_sn: string}[];
+        for (const r of rows) {
+          safeTransitionPublish(
+            r.id,
+            'published',
+            {
+              trigger: 'e2e_mock_poll',
+              publishedUrl: 'https://e2e-mock.example.com/published',
+              externalId: r.order_sn,
+            },
+            db,
+          );
+        }
+        return {
+          scanned: rows.length,
+          processed: rows.length,
+          published: rows.length,
+          failed: 0,
+          errors: 0,
+        };
+      },
+    });
+    console.log('[e2e] mock publisher + poller injected (E2E_MOCK_PUBLISHER=1)');
+
+    // E2E 资源 mock：T3 分发广场 spec（#156）需要「选 2 媒体」UI 流程，
+    // 但 CI / 测试机无超级媒介凭据，listResources 会返回空 → 广场不可选。
+    // 这里 override chaojimeijie:listResources IPC，返回 2 个假资源让广场渲染。
+    // 生产构建（NODE_ENV 未设）此块不执行——零生产影响。
+    const {ipcMain} = await import('electron');
+    ipcMain.removeHandler('chaojimeijie:listResources');
+    ipcMain.handle('chaojimeijie:listResources', () => ({
+      total: 2,
+      items: [
+        {
+          id: 9001,
+          name: 'E2E 测试媒体 A（汽车网站）',
+          price: 50,
+          channelType: 6, // 6=汽车网站（CHANNEL_TYPE_LABEL）
+          publishedRate: 95,
+          newsSource: 2, // 2=百度新闻源
+          recordSituation: 2, // 2=百度包收录
+          status: 1,
+        },
+        {
+          id: 9002,
+          name: 'E2E 测试媒体 B（IT 科技）',
+          price: 80,
+          channelType: 1, // 1=IT科技
+          publishedRate: 90,
+          newsSource: 2,
+          recordSituation: 2,
+          status: 1,
+        },
+      ],
+    }));
+    console.log('[e2e] mock chaojimeijie:listResources injected (2 fake resources)');
+  }
 });
 
 app.on('before-quit', (e) => {
@@ -89,6 +193,11 @@ app.on('before-quit', (e) => {
   if (stopReaper) {
     stopReaper();
     stopReaper = null;
+  }
+  // T7/#130: 清 chaojimeijie poller interval
+  if (stopChaojimeijiePoller) {
+    stopChaojimeijiePoller();
+    stopChaojimeijiePoller = null;
   }
 });
 

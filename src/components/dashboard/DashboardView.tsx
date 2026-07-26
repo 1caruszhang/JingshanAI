@@ -15,7 +15,7 @@ import { useDashboardData } from './useDashboardData';
 import type { StatListItem } from './StatListSheet';
 // #115: StatListSheet wiring (placeholder items — real content in #117/#118).
 import StatListSheet from './StatListSheet';
-import type { TaskStatus, PublishStatus } from '../../types/domain';
+import type { TaskStatus } from '../../types/domain';
 import { i18n } from '../../lib/i18n';
 
 /** #115: sheet-key state machine for the 4 dashboard stat cards. */
@@ -35,9 +35,10 @@ function formatStatDate(iso: string | null | undefined): string {
 }
 
 /**
- * #118: zh/en status label mappers via the theme's i18n lookup. Maps the raw
- * TaskStatus / PublishStatus union values to user-facing labels so trailing
- * badges and secondary lines read naturally in both languages.
+ * #118: zh/en status label mapper via the theme's i18n lookup. Maps the raw
+ * TaskStatus union values to user-facing labels so trailing badges and
+ * secondary lines read naturally in both languages.
+ * #158/T5: publishStatusLabel 已移除（已发布渲染整体迁到 DistributionResultsView）。
  */
 function taskStatusLabel(status: TaskStatus, t: ThemeStrings): string {
   // #124/T4: planning / waiting_approval / waiting_external_result 已从 TaskStatus
@@ -51,17 +52,6 @@ function taskStatusLabel(status: TaskStatus, t: ThemeStrings): string {
     completed: t.statSheetStatusCompleted,
     failed: t.statSheetStatusFailed,
     cancelled: t.statSheetStatusCancelled,
-  };
-  return map[status] ?? status;
-}
-
-function publishStatusLabel(status: PublishStatus, t: ThemeStrings): string {
-  const map: Record<PublishStatus, string> = {
-    pending: t.statSheetStatusPending,
-    publishing: t.statSheetStatusPublishing,
-    published: t.statSheetStatusPublished,
-    failed: t.statSheetStatusFailed,
-    rejected: t.statSheetStatusRejected,
   };
   return map[status] ?? status;
 }
@@ -97,11 +87,23 @@ export default function DashboardView() {
   // index (the hook always emits stats in a stable order: projects, tasks,
   // published, visibility). value=0 cards stay clickable (empty state handled
   // inside the sheet — real content arrives in #117/#118).
+  // #158/T5: 已发布卡片不再开扁平 sheet，而是导航到时间轴结果视图
+  // （distributionResults），带 projectId 参数供历史回看该项目所有发布记录。
   const statsWithClick = loading
     ? stats
     : stats.map((s, i) => {
         const key = (['projects', 'tasks', 'published', 'visibility'] as const)[i];
-        return key ? { ...s, onClick: () => setOpenSheet(key) } : s;
+        if (!key) return s;
+        if (key === 'published') {
+          return {
+            ...s,
+            onClick: () =>
+              navigateTo('distributionResults', {
+                ...(currentProject ? {projectId: currentProject.id} : {}),
+              }),
+          };
+        }
+        return {...s, onClick: () => setOpenSheet(key)};
       });
 
   const userName = currentUser?.userName?.trim();
@@ -150,15 +152,9 @@ export default function DashboardView() {
     };
   });
 
-  const publishedItems: StatListItem[] = publishes.map((p) => {
-    const label = publishStatusLabel(p.status, t);
-    return {
-      id: p.id,
-      primary: p.publish_title ?? p.channel_name ?? (t.statSheetUntitled ?? '未命名'),
-      secondary: `${formatStatDate(p.published_at ?? p.created_at)} · ${p.platform ?? ''}`,
-      trailing: <Badge variant="secondary">{label}</Badge>,
-    };
-  });
+  // #158/T5: 已发布卡片不再开扁平 sheet——已发布记录的渲染整体迁到
+  // DistributionResultsView（时间轴）。publishedItems / publishStatusLabel 不再
+  // 需要在此处构造，保持本视图精简。
 
   const visibilityItems: StatListItem[] = visibilityChecksRaw.map((c) => {
     const hit = !!(c.mentioned || c.cited);
@@ -198,9 +194,7 @@ export default function DashboardView() {
         ),
       }
     : selectProjectEmpty;
-  const publishedEmpty = currentProject
-    ? { message: t.statSheetNoPublished ?? '暂无已发布记录' }
-    : selectProjectEmpty;
+  // #158/T5: publishedEmpty 已随已发布 sheet 一并退役（导航到 distributionResults）。
   const visibilityEmpty = currentProject
     ? { message: t.statSheetNoVisibility ?? '暂无可见性命中' }
     : selectProjectEmpty;
@@ -263,14 +257,6 @@ export default function DashboardView() {
         subtitle={currentProject ? t.statSheetCurrentProject.replace('{name}', currentProject.name) : undefined}
         items={taskItems}
         empty={tasksEmpty}
-      />
-      <StatListSheet
-        open={openSheet === 'published'}
-        onOpenChange={(o) => !o && setOpenSheet(null)}
-        title={t.statSheetPublishedTitle ?? '已发布内容'}
-        subtitle={currentProject ? t.statSheetCurrentProject.replace('{name}', currentProject.name) : undefined}
-        items={publishedItems}
-        empty={publishedEmpty}
       />
       <StatListSheet
         open={openSheet === 'visibility'}

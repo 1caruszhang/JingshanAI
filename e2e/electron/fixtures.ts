@@ -120,6 +120,11 @@ export interface ElectronFixtures {
    */
   queryDb: <T = unknown>(sql: string, params?: unknown[]) => Promise<T[]>;
   /**
+   * Write/execute SQL against the temp DB (INSERT/UPDATE/DDL). Test-only.
+   * Used by publish specs to seed an article artifact directly.
+   */
+  execDb: (sql: string, params?: unknown[]) => Promise<{changes: number; lastInsertRowid: number}>;
+  /**
    * Append-only timeline of task steps observed DURING the test, populated
    * by DB-polling agent_task_steps for the active task (renderer event
    * capture is off-limits — see queryDb). Best-effort; specs treat its
@@ -254,6 +259,39 @@ db.close();
   return parsed as T[];
 }
 
+/**
+ * Write/execute SQL against the temp DB (INSERT/UPDATE/DDL). Test-only, used by
+ * publish specs to seed an article artifact directly (skip the LLM pipeline).
+ * Mirrors queryDb but runs non-readonly + returns {changes, lastInsertRowid}.
+ */
+async function execDb(sql: string, params: unknown[] = []): Promise<{changes: number; lastInsertRowid: number}> {
+  if (!state.userDataDir) throw new Error('execDb before boot');
+  const dbPath = join(state.userDataDir, 'nai-agent.db');
+  const scriptPath = join(state.userDataDir, '_exec.cjs');
+  const script = `
+const Database = require(${JSON.stringify(join(ROOT, 'node_modules/better-sqlite3'))});
+const db = new Database(${JSON.stringify(dbPath)});
+db.pragma('journal_mode = WAL');
+const sql = ${JSON.stringify(sql)};
+const params = ${JSON.stringify(params)};
+try {
+  const r = db.prepare(sql).run(...params);
+  process.stdout.write(JSON.stringify({changes: r.changes, lastInsertRowid: Number(r.lastInsertRowid)}));
+} catch (e) {
+  process.stdout.write(JSON.stringify({__error: e.message}));
+}
+db.close();
+`;
+  writeFileSync(scriptPath, script);
+  const result = await runElectronNode(scriptPath);
+  if (result.code !== 0) throw new Error(`execDb exited ${result.code}: ${result.stdout}`);
+  const parsed = JSON.parse(result.stdout || '{}');
+  if (parsed && typeof parsed === 'object' && '__error' in parsed) {
+    throw new Error(`execDb SQL error: ${parsed.__error}`);
+  }
+  return parsed as {changes: number; lastInsertRowid: number};
+}
+
 async function launchElectron(
   userDataDir: string,
   vitePort: number,
@@ -335,14 +373,14 @@ db.pragma('foreign_keys = ON');
 // 029 is genuinely idempotent now — runMigrations strips redundant ALTER ADD
 // COLUMN via pragma_table_info (see electron/db/migrations.ts). This seed-side
 // loop applies migrations itself, so it must mirror the guard inline: the JS
-// twin guardAlterAddColumn below drops any `ALTER TABLE <t> ADD COLUMN <c>`
+// twin guardAlterAddColumn below drops any \`ALTER TABLE <t> ADD COLUMN <c>\`
 // whose <c> already exists, exactly like guardAlterAddColumnSql.
 function guardAlterAddColumn(db, sql) {
   const kept = [];
   for (const raw of sql.split(';')) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    // Strip leading `--` comment lines, then test for ALTER TABLE ADD COLUMN.
+    // Strip leading \`--\` comment lines, then test for ALTER TABLE ADD COLUMN.
     const stripped = trimmed.split('\\n').map(l => l.trimStart()).filter(l => !l.startsWith('--')).join('\\n').trim();
     const m = stripped.match(/^ALTER\\s+TABLE\\s+(\\w+)\\s+ADD\\s+(?:COLUMN\\s+)?(\\w+)/i);
     if (m) {
@@ -658,6 +696,14 @@ export const test = base.extend<ElectronFixtures, WorkerFixtures>({
     async ({electronApp}, use) => {
       void electronApp;
       await use(queryDb);
+    },
+    {scope: 'test'},
+  ],
+
+  execDb: [
+    async ({electronApp}, use) => {
+      void electronApp;
+      await use(execDb);
     },
     {scope: 'test'},
   ],

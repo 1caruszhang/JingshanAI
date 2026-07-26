@@ -279,15 +279,62 @@ export const PublishApproveSchema = z.object({
  * publish:execute 入参校验（#125/T5-impl）。
  *
  * approve 之后的新一步：UI 填占位 URL 或真实 URL，service 写 4 列 + 触发 visibility。
+ *
+ * T7/#130：publishedUrl 改可选——chaojimeijie 渠道由 publisher 自己产 URL
+ * （OSS 预览），caller 不传；legacy 渠道仍需 caller 传占位/真实 URL。
  */
 export const PublishExecuteSchema = z.object({
   publishRecordId: z.number().int().positive(),
-  publishedUrl: z.string().url(),
+  publishedUrl: z.string().url().optional(),
   externalId: z.string().optional(),
   actualPrice: z.number().nonnegative().optional(),
 });
 
 export const PublishStatusSchema = z.number().int().positive();
+
+/**
+ * publish:run 入参校验（#154/T1，对齐 pipeline:run 哲学）。
+ *
+ * 单 IPC 批量分发：artifactId + projectId + resources（用户在广场选中的媒体列表）。
+ * resources 至少 1 条（空列表无意义，前端不应发起）；channelType 必填（目前恒为
+ * 'chaojimeijie'，但保留字段为后续多渠道扩展铺底座）。
+ */
+export const PublishRunSchema = z.object({
+  artifactId: z.number().int().positive(),
+  projectId: z.number().int().positive(),
+  resources: z
+    .array(
+      z.object({
+        resourceId: z.number().int().positive(),
+        name: z.string().min(1),
+        channelType: z.string().min(1),
+        price: z.number().nonnegative().optional(),
+      }),
+    )
+    .min(1, '至少选择一个媒体资源'),
+});
+
+/**
+ * chaojimeijie:listResources 入参校验（广场「超级媒介」分区）。
+ * page/size 均可选，默认 1/20，与 client.listResources 对齐。
+ */
+export const ChaojimeijieListResourcesSchema = z
+  .object({
+    page: z.number().int().positive().optional(),
+    size: z.number().int().positive().max(100).optional(),
+  })
+  .optional();
+
+/**
+ * chaojimeijie:recommendResources 入参校验（T4 / #157 审核后推荐区）。
+ * artifactId/projectId 必填（用于读文章标题 + 项目行业作为硬筛上下文）；
+ * limit 可选，默认 5，上限 20（避免推荐列表过长失去「精选」语义）。
+ */
+export const ChaojimeijieRecommendResourcesSchema = z.object({
+  artifactId: z.number().int().positive(),
+  projectId: z.number().int().positive(),
+  limit: z.number().int().positive().max(20).optional(),
+});
 
 // Visibility
 export const VisibilityCheckSchema = z.object({
@@ -381,6 +428,13 @@ export const PipelineRunSchema = z.object({
   adoptedSources: z.array(SourceRecommendationSchema).optional(),
   taskId: z.number().int().positive().optional(),
 });
+
+/**
+ * GEOFlow 阶段状态聚合：geoflow:stageStatus 的 Zod schema。
+ *
+ * 前端直接传单 number（projectId），对齐 question:list 等单 number IPC 模式。
+ */
+export const GeoflowStageStatusSchema = z.number().int().positive();
 
 // 用户设置（#37 登录信息进设置）
 export const SettingsUpdateSchema = z.object({

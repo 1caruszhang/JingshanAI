@@ -148,6 +148,9 @@ e2e/electron/
 ├── fixtures.ts                  # boot (esbuild→Vite→Electron), seed, log capture, fail report
 ├── helpers.ts                   # UI ops (select project, brand config, chat) + waitForArticleArtifact
 ├── article-generation.spec.ts   # 4 tests, one per article type
+├── publish-mock-integration.spec.ts  # T7 Layer 1: mock 全链路（CI 安全）
+├── publish-chaojimeijie-full.spec.ts # T7 Layer 4: 全链路付费（@slow，默认 skip）
+├── publish-helpers.ts           # T7 发布专用 helpers（seed article、HITL 批准、轮询）
 └── README.md                    # this file
 ```
 
@@ -155,3 +158,76 @@ e2e/electron/
 (`testMatch: /e2e\/electron\/.*\.spec\.ts/`) alongside the original
 `chromium` project. The global `webServer` (dev:web on :3000) is skipped
 automatically when only `--project=electron` is selected.
+
+---
+
+## T7 发布测试（#130）
+
+超级媒介分发链路的 Electron 集成测试，分 4 层（按成本递增）。**必须先确认 `.env`
+有 `DEEPSEEK_*`/`ARK_*` LLM key**（CEO 路由要用）。
+
+### Layer 1: mock 全链路（CI 安全，零成本，默认跑）
+
+验证 UI → CEO → publish_plan HITL → 批准 → executePublish → mock publisher →
+DB 落库 → mock poller → published 全接线。**不触网、不花钱**。
+
+```bash
+npm run test:e2e:publish-mock
+# 或：E2E_MOCK_PUBLISHER=1 NODE_ENV=e2e npx playwright test --project=electron publish-mock-integration
+```
+
+通过 `E2E_MOCK_PUBLISHER=1` 环境变量在 app 启动时注入 mock publisher（main.ts 的
+e2e 守卫块）。mock publisher 走 pending→publishing 写假 order_sn；mock poller 5s
+一次扫 publishing → 立即转 published。生产构建（NODE_ENV 非 e2e）此块不执行。
+
+### Layer 2: OSS 真实上传（~¥0.001 存储费）
+
+验证 OSS v1 签名 + PUT + `x-oss-object-acl:public-read` + 公网 URL 可匿名 GET。
+**不碰超级媒介 API**。直接 import `createOssArticleHost` 调 `uploadArticle`。
+
+```bash
+npm run test:e2e:oss
+# 或：ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/e2e-publish-oss.ts
+```
+
+前置：`.env` 配好 `ALI_OSS_*` 凭据 + bucket 已开 + publicBaseUrl 已绑。退出码
+0=通过，1=失败（签名错/上传失败/URL 不可读/内容不全）。
+
+### Layer 3: 超级媒介浏览（不花钱）
+
+验证 HMAC 签名 + `/media/resource` 真调成功 + 资源选择策略落地。**不创建订单**。
+
+```bash
+npm run test:e2e:browse
+# 或：ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/e2e-publish-chaojimeijie-browse.ts
+```
+
+前置：`.env` 配好 `CHAOJIMEIJIE_*` 凭据。**强烈建议先跑 Layer 2/3 确认签名/浏览
+都通过，再跑 Layer 4**（否则会花冤枉钱）。
+
+### Layer 4: 全链路真调（真实付费，默认 skip）
+
+验证 OSS 上传 + `/media/resource` 浏览 + `/media/order` **创建真实付费订单**
+（不可逆）+ 真实 poller 轮询命中 status=4 转 published。走 Playwright UI（聊天框
++ HITL 批准卡）。
+
+```bash
+RUN_PAID_E2E=1 npx playwright test --project=electron publish-chaojimeijie-full
+```
+
+**默认 skip**，必须显式 `RUN_PAID_E2E=1`。成本：真实订单 price（受
+`AUTO_PUBLISH_MAX_PRICE` 上限约束，默认 ≤¥40）。时长：取决于超级媒介发稿速度
+（小时级），timeout 30 分钟。
+
+### 测试策略说明
+
+为什么分 4 层：超级媒介 `createOrder` 是真实付费不可逆 API，OSS 上传会暴露文章
+内容到公网——这两点决定了不能简单"跑一遍真调"。分层让你可以：
+
+- **CI/日常**：跑 Layer 1（mock，零成本，验证接线）
+- **签名/托管验证**：跑 Layer 2/3（极低成本，验证外部 API 契约）
+- **发版前/手动**：跑 Layer 4（真实付费，验证全链路）
+
+Layer 1 走聊天框 agent + HITL 批准卡（最贴近真实用户路径）；Layer 2/3 是独立
+electron-as-node 脚本（不走 UI，最快最可控，因为 `page.evaluate` 访问不了
+`window.electron`）。

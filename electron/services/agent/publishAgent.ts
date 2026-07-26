@@ -11,10 +11,11 @@
  * - publish_plan：制定发布计划（INSERT pending publish_records + 关联 task），
  *   interruptOn:{publish_plan:true} 走 HITL——参照 KnowledgeAgent interruptOn:
  *   {fact_extract:true} 同款 GraphInterrupt 机制。
- * - publish_execute：执行发布（调 transitionPublish('published') 写 4 列 +
- *   fire-and-forget runVisibilityCheck）。同步推进，不走 HITL。
+ * - publish_execute：执行发布（调 service 层 executePublish，T7/#130 async +
+ *   channel_type 分流：chaojimeijie 委托 publisher / legacy 写 4 列 + kickVisibility）。
+ *   不走 HITL。
  *
- * 真实外部推送（豆包/超级媒介/远端 CMS）留 seam 归 T7，本票只写 DB 列。
+ * T7/#130 已接通真实外部推送（超级媒介 publisher via publisherRegistry）。
  */
 
 import {readFileSync} from 'node:fs';
@@ -104,17 +105,22 @@ function createPublishPlanTool(taskId: number): StructuredTool {
 
 const publishExecuteInputSchema = z.object({
   publishRecordId: z.number().int().positive().describe('待执行的发布记录 ID（来自 publish_plan 返回）'),
-  publishedUrl: z.string().url().describe('发布后的 URL（占位或真实回执）'),
+  publishedUrl: z
+    .string()
+    .url()
+    .optional()
+    .describe('发布后的 URL（占位或真实回执）。chaojimeijie 渠道由 publisher 产 URL，可不传；legacy 渠道必填'),
   externalId: z.string().optional().describe('外部平台资源 ID（如有）'),
   actualPrice: z.number().nonnegative().optional().describe('实际成交价（如有）'),
 });
 
 /**
- * 执行体：执行发布（approve 之后）。调 service 层 executePublish（状态机推进
- * 'published' 写 4 列 + fire-and-forget 触发 visibility）。
+ * 执行体：执行发布（approve 之后）。调 service 层 executePublish（T7/#130 async +
+ * channel_type 分流）：
+ *   - chaojimeijie 渠道：委托 publisher（pending→publishing，订单创建后等轮询转 published）
+ *   - legacy 渠道（publishedUrl 必填）：transitionPublish('published') 写 4 列 + kickVisibility
  *
- * 真实外部推送留 seam 归 T7。本工具与 publish:execute IPC handler 共用 service
- * 层 entry，避免逻辑双写（#125 Q1/Q3 service seam）。
+ * 本工具与 publish:execute IPC handler 共用 service 层 entry，避免逻辑双写（#125 Q1/Q3 service seam）。
  *
  * @param taskId 闭包注入的 CEO 派发任务 id。
  * @param dbOverride 测试注入 mock db。
@@ -125,7 +131,7 @@ export async function executePublish(
   dbOverride?: ReturnType<typeof getDb>,
 ): Promise<string> {
   const db = dbOverride ?? getDb();
-  executePublishService(
+  await executePublishService(
     {
       publishRecordId: input.publishRecordId,
       publishedUrl: input.publishedUrl,
@@ -147,8 +153,10 @@ function createPublishExecuteTool(taskId: number): StructuredTool {
     async (input) => executePublish(input, taskId),
     {
       name: 'publish_execute',
-      description: `执行发布——approve 之后的新一步。将 publish_record 转 published（写 published_url/published_at/external_id/actual_price 4 列）并异步触发可见性检测。
-入参 publishedUrl 必填（占位或真实回执）。返回 {"status":"success","data":{...}}。`,
+      description: `执行发布——approve 之后的新一步。按 channel_type 分流：
+- chaojimeijie 渠道：委托 publisher 全权编排（OSS 预览 + 建订单 + pending→publishing），订单异步推进，等轮询命中 status=4 才转 published。
+- legacy 渠道（doubao/website 等）：将 publish_record 转 published（写 published_url/published_at/external_id/actual_price 4 列）并异步触发可见性检测。
+legacy 渠道入参 publishedUrl 必填；chaojimeijie 渠道可不传。返回 {"status":"success","data":{...}}。`,
       schema: publishExecuteInputSchema,
     },
   );
