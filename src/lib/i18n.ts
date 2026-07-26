@@ -202,7 +202,9 @@ export const i18n = {
     statSheetStatusFailed: '失败',
     statSheetStatusCancelled: '已取消',
     statSheetStatusPending: '待发布',
+    statSheetStatusPublishing: '发布中',
     statSheetStatusPublished: '已发布',
+    statSheetStatusRejected: '已拒绝',
     statSheetVisibilityHit: '命中',
     statSheetVisibilityMiss: '未命中',
     // review-fixup: raw zh fallbacks extracted from DashboardView / StatListSheet.
@@ -700,7 +702,9 @@ export const i18n = {
     statSheetStatusFailed: 'Failed',
     statSheetStatusCancelled: 'Cancelled',
     statSheetStatusPending: 'Pending',
+    statSheetStatusPublishing: 'Publishing',
     statSheetStatusPublished: 'Published',
+    statSheetStatusRejected: 'Rejected',
     statSheetVisibilityHit: 'Hit',
     statSheetVisibilityMiss: 'Miss',
     // review-fixup: raw zh fallbacks extracted from DashboardView / StatListSheet.

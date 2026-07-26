@@ -9,7 +9,7 @@ export const visibilityService = {
               check_method, provider_response_id, query, published_url,
               mentioned, cited, citation_urls_json, answer_text, search_summary,
               matched_snippets_json, raw_response_json,
-              rank, checked_at
+              status, confidence, rank, checked_at
        FROM visibility_checks
        WHERE project_id = ?
        ORDER BY checked_at DESC`,
@@ -26,7 +26,7 @@ export const visibilityService = {
               check_method, provider_response_id, query, published_url,
               mentioned, cited, citation_urls_json, answer_text, search_summary,
               matched_snippets_json, raw_response_json,
-              rank, checked_at
+              status, confidence, rank, checked_at
        FROM visibility_checks
        WHERE publish_record_id = ?
        ORDER BY checked_at DESC`,
@@ -44,8 +44,8 @@ export const visibilityService = {
          check_method, provider_response_id, query, published_url,
          mentioned, cited, citation_urls_json, answer_text, search_summary,
          matched_snippets_json, raw_response_json,
-         rank, checked_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+         status, confidence, rank, checked_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
       [
         data.project_id ?? null,
         data.artifact_id ?? null,
@@ -66,6 +66,8 @@ export const visibilityService = {
         data.search_summary ?? null,
         data.matched_snippets_json ?? null,
         data.raw_response_json ?? null,
+        data.status ?? 'done',
+        data.confidence ?? null,
         data.rank ?? null,
       ],
     );

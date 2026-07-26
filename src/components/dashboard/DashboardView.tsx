@@ -58,8 +58,10 @@ function taskStatusLabel(status: TaskStatus, t: ThemeStrings): string {
 function publishStatusLabel(status: PublishStatus, t: ThemeStrings): string {
   const map: Record<PublishStatus, string> = {
     pending: t.statSheetStatusPending,
+    publishing: t.statSheetStatusPublishing,
     published: t.statSheetStatusPublished,
     failed: t.statSheetStatusFailed,
+    rejected: t.statSheetStatusRejected,
   };
   return map[status] ?? status;
 }

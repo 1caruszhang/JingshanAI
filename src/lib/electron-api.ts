@@ -180,6 +180,8 @@ export const publishApi = {
     api.invoke('publish:plan', params),
   approve: (params: Parameters<IpcChannels['publish:approve']>[0]) =>
     api.invoke('publish:approve', params),
+  execute: (params: Parameters<IpcChannels['publish:execute']>[0]) =>
+    api.invoke('publish:execute', params),
   status: (publishRecordId: number) =>
     api.invoke('publish:status', publishRecordId),
 };

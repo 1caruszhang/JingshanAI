@@ -41,7 +41,26 @@ export type StepType =
   | 'recovery'
   | 'final_response';
 
-export type PublishStatus = 'pending' | 'published' | 'failed';
+/**
+ * 发布记录状态机（#125/T5-impl）。
+ *
+ * 单列状态机，转换图见 publishWorkflowService.PUBLISH_TRANSITIONS：
+ *   pending → publishing（approve）/ rejected（reject）/ failed（异常）
+ *   publishing → published（execute 写 4 列）/ failed（异常）
+ *   published / failed / rejected 为终态（无出边）。
+ *
+ * `publishing` 与 `rejected` 是 #125 grilling 锁定新增（修当前 approve 语义反 bug
+ * + 合法化 rejected 写入）；不加 DB CHECK，跟随 032/033 先例靠代码层守门。
+ */
+export type PublishStatus = 'pending' | 'publishing' | 'published' | 'failed' | 'rejected';
+
+/**
+ * 可见性检测状态（#125/T5-impl）。
+ *
+ * runVisibilityCheck 两段式：createPendingCheck 写 'checking' → executeCheck 完成 'done' / 失败 'failed'。
+ * 历史行默认 'done'（034 迁移加列 NOT NULL DEFAULT 'done'，不 backfill）。
+ */
+export type VisibilityCheckStatus = 'checking' | 'done' | 'failed';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type FactStatus = 'candidate' | 'confirmed' | 'rejected' | 'deprecated';
 export type ChatRole = 'user' | 'assistant' | 'system';
@@ -508,6 +527,16 @@ export interface VisibilityCheck {
   search_summary?: string | null;
   matched_snippets_json?: string | null;
   raw_response_json?: string | null;
+  /**
+   * 检测状态（#125/T5-impl，034 迁移加列）。
+   * - 'checking'：createPendingCheck 已建行，executeCheck 进行中（UI 轮询此态）
+   * - 'done'：executeCheck 成功写完全列
+   * - 'failed'：executeCheck 抛错（可手动复检）
+   * 历史行 / 旧 visibility:check handler 占位行默认 'done'。
+   */
+  status?: VisibilityCheckStatus;
+  /** 置信度 0.0–1.0（cited=1.0 / mentioned=0.6 / 否则 0.0，#125/T5-impl 034 迁移加列修潜伏 bug）。 */
+  confidence?: number | null;
   rank: number | null;
   checked_at: string;
 }
