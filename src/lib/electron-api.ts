@@ -192,6 +192,9 @@ export const publishApi = {
 export const chaojimeijieApi = {
   listResources: (opts?: Parameters<IpcChannels['chaojimeijie:listResources']>[0]) =>
     api.invoke('chaojimeijie:listResources', opts),
+  // #157/T4：审核后推荐区数据源（服务端硬筛 + 预排，返回推荐资源 id 列表）
+  recommendResources: (params: Parameters<IpcChannels['chaojimeijie:recommendResources']>[0]) =>
+    api.invoke('chaojimeijie:recommendResources', params),
 };
 
 export const visibilityApi = {

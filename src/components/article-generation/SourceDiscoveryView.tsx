@@ -4,17 +4,21 @@ import {Button} from '@/components/ui/button';
 import {Badge} from '@/components/ui/badge';
 import {useTheme} from '@/hooks/use-theme';
 import {useView} from '@/context/ViewContext';
+import {useAppState} from '@/context/AppStateContext';
 import {sourceService} from '@/services/sourceService';
 import {cn} from '@/lib/utils';
-import {Globe, Loader2, ExternalLink} from 'lucide-react';
+import {Globe, Loader2, ExternalLink, HelpCircle} from 'lucide-react';
 import type {SourceDecision, SourceRecommendation} from '@/types/domain';
 
 export default function SourceDiscoveryView() {
   const {cls, t} = useTheme();
   const {navigateTo, viewParams} = useView();
+  const {currentProject} = useAppState();
 
   const selectedQuestion = viewParams.selectedQuestion as string | undefined;
-  const projectId = viewParams.projectId as number | undefined;
+  // projectId 优先取 viewParams（QuestionPoolView 跳转时塞入），fallback 到
+  // currentProject（从 Stepper 直接进入时 viewParams 可能被清空）。
+  const projectId = (viewParams.projectId as number | undefined) ?? currentProject?.id;
 
   const [sources, setSources] = useState<SourceRecommendation[]>([]);
   const [loading, setLoading] = useState(false);
@@ -98,6 +102,28 @@ export default function SourceDiscoveryView() {
           {t.sourceDiscoverySubtitle ?? '为目标问题推荐相关信源'}
         </p>
       </div>
+
+      {/* 无 selectedQuestion 时引导用户先去问题池选问题 */}
+      {!selectedQuestion && (
+        <Card className={cn('p-8 text-center mb-6 border-dashed', cls('bg-amber-50/50 border-amber-200', 'bg-amber-950/20 border-amber-800/50'))}>
+          <HelpCircle className={cn('w-10 h-10 mx-auto mb-3', cls('text-amber-500', 'text-amber-400'))} />
+          <p className={cn('text-sm font-medium', cls('text-amber-900', 'text-amber-200'))}>
+            {t.sourceDiscoveryNoQuestionTitle ?? '请先选择一个目标问题'}
+          </p>
+          <p className={cn('text-xs mt-1 mb-4', cls('text-amber-700', 'text-amber-300/80'))}>
+            {t.sourceDiscoveryNoQuestionDesc ?? '信源发现需要针对具体问题进行，请先在问题池中选定一个问题。'}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-2"
+            onClick={() => navigateTo('contentProduction', {stage: 'questionPool', projectId, selectedQuestion})}
+          >
+            <HelpCircle className="w-4 h-4" />
+            {t.sourceDiscoveryGoQuestionPool ?? '前往问题池'}
+          </Button>
+        </Card>
+      )}
 
       {/* Selected question badge */}
       {selectedQuestion && (

@@ -60,6 +60,7 @@ import {
   PublishRunSchema,
   PublishStatusSchema,
   ChaojimeijieListResourcesSchema,
+  ChaojimeijieRecommendResourcesSchema,
   RagAskSchema,
   ReflectionIdSchema,
   ReflectionListSchema,
@@ -117,6 +118,7 @@ import {
 import {transitionArticle, updateDraftContent} from '../services/article/articleWorkflowService.ts';
 import {transitionPublish, executePublish, planPublish, runPublishBatch} from '../services/publish/publishWorkflowService.ts';
 import {createChaojimeijieClient} from '../services/publish/chaojimeijie/client.ts';
+import {rankResources} from '../services/publish/chaojimeijie/resourceSelector.ts';
 import {createPendingCheck, executeCheck} from '../services/visibilityChecker.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
@@ -700,6 +702,20 @@ export function registerIpcHandlers() {
   });
 
   // 发布
+  // 公开列白名单（spec #153 / #159）：renderer 可见的 publish_records 字段。
+  // chaojimeijie 内部字段 order_sn/resource_id/preview_url 刻意不选——它们是
+  // publisher/poller/reaper 的实现细节（订单号、资源主键、OSS 预览 URL），不应
+  // 通过 IPC 出参泄漏到前端。新增 publish_records 列默认不进白名单——若需要
+  // renderer 可见，必须同时扩此列表 + 加 PublishRecord 类型字段（避免无意泄漏）。
+  const PUBLISH_RECORD_PUBLIC_COLUMNS =
+    'id, artifact_id, project_id, platform, channel_name, channel_type, ' +
+    'publish_title, external_id, published_url, status, ' +
+    'estimated_price, actual_price, published_at, created_at';
+  const PUBLISH_RECORD_SELECT_SQL = `SELECT ${PUBLISH_RECORD_PUBLIC_COLUMNS} FROM publish_records WHERE id = ?`;
+  /** 按 id 读单条 PublishRecord，只选公开列（隔离 chaojimeijie 内部字段）。 */
+  const getPublishRecord = (id: number): PublishRecord =>
+    db.prepare(PUBLISH_RECORD_SELECT_SQL).get(id) as PublishRecord;
+
   createHandler('publish:plan', (params) => {
     // T7/#130: 去重——改调 service 层 planPublish（T5 留的 TODO），
     // 与 PublishAgent publish_plan 工具共用 INSERT 逻辑，避免双写漂移。
@@ -713,9 +729,7 @@ export function registerIpcHandlers() {
         channelType: c.channelType,
       })),
     );
-    return recordIds.map(
-      (id) => db.prepare('SELECT * FROM publish_records WHERE id = ?').get(id) as PublishRecord,
-    );
+    return recordIds.map((id) => getPublishRecord(id));
   });
 
   createHandler('publish:approve', (params) => {
@@ -743,17 +757,13 @@ export function registerIpcHandlers() {
       externalId: validated.externalId,
       actualPrice: validated.actualPrice,
     });
-    return db
-      .prepare('SELECT * FROM publish_records WHERE id = ?')
-      .get(validated.publishRecordId) as PublishRecord;
+    return getPublishRecord(validated.publishRecordId);
   });
 
   createHandler('publish:status', (publishRecordId) => {
     const validated = PublishStatusSchema.parse(publishRecordId);
     return (
-      (db.prepare('SELECT * FROM publish_records WHERE id = ?').get(validated) as
-        | PublishRecord
-        | undefined) ?? null
+      (db.prepare(PUBLISH_RECORD_SELECT_SQL).get(validated) as PublishRecord | undefined) ?? null
     );
   });
 
@@ -804,6 +814,38 @@ export function registerIpcHandlers() {
       // 配置缺失（CHAOJIMEIJIE_APPID/SECRET 未设）或远程 API 异常：返回空，
       // 让前端展示 agentPlazaChannelsUnavailable 空态，不阻塞广场渲染。
       return {total: 0, items: []};
+    }
+  });
+
+  // 超级媒介：推荐资源（T4 / #157 审核后推荐区数据源）。
+  // 复用 selectResource 的硬筛 + 预排（rankResources），不调 LLM——推荐是列表
+  // 曝光场景，避免每次审核页渲染都触发模型调用。读文章标题 + 项目行业作为
+  // 硬筛上下文（与 chaojimeijiePublisher.publish 选资源同一数据流）。
+  // 凭据缺失/不可用/无候选时兜底返回空数组，前端隐藏推荐区即可。
+  createHandler('chaojimeijie:recommendResources', async (params) => {
+    const validated = ChaojimeijieRecommendResourcesSchema.parse(params);
+    try {
+      const client = createChaojimeijieClient();
+      // 读文章标题（硬筛 ctx.title；软约束，不影响 status/收录/价格 硬规则）
+      const artifact = db
+        .prepare('SELECT title FROM agent_artifacts WHERE id = ?')
+        .get(validated.artifactId) as {title: string | null} | undefined;
+      // 读项目行业（软约束；channelTypes 未传故硬筛不限渠道，行业仅作 LLM 参考）
+      const brand = db
+        .prepare('SELECT industry FROM project_brand_configs WHERE project_id = ?')
+        .get(validated.projectId) as {industry: string | null} | undefined;
+      const maxPrice = Number(process.env.AUTO_PUBLISH_MAX_PRICE ?? '40');
+      const {items} = await client.listResources({page: 1, size: 200});
+      const ranked = rankResources(items, {
+        title: artifact?.title ?? '',
+        industry: brand?.industry ?? undefined,
+        maxPrice,
+      });
+      const limit = validated.limit ?? 5;
+      return ranked.slice(0, limit).map((r) => r.id);
+    } catch {
+      // 配置缺失或远程 API 异常：返回空，让前端隐藏推荐区，不阻塞审核页渲染。
+      return [];
     }
   });
 
@@ -1034,9 +1076,10 @@ export function registerIpcHandlers() {
   });
 
   // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
-  createHandler('geoflow:stageStatus', (params) => {
-    const validated = GeoflowStageStatusSchema.parse(params);
-    return getStageStatuses(validated.projectId);
+  // 前端直接传单 number（projectId），schema 是 z.number()。
+  createHandler('geoflow:stageStatus', (projectId) => {
+    const validated = GeoflowStageStatusSchema.parse(projectId);
+    return getStageStatuses(validated);
   });
 
   // 窗口

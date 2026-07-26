@@ -90,6 +90,25 @@ function preSort(resources: MediaResource[]): MediaResource[] {
   });
 }
 
+/**
+ * 排序候选（硬筛 + 预排，无 LLM）（T4 / #157 推荐列表数据源）。
+ *
+ * 这是 selectResource 的「确定性前半段」：硬筛通过 + price ASC/pcWeight DESC 排序。
+ * 单选场景（selectResource）在此基础上多走一次 LLM 精排 + 回退；
+ * 列表推荐场景（T4 审核页推荐区）直接取前 N 即可——推荐是批量曝光，不必逐个过 LLM。
+ *
+ * @returns 硬筛 + 预排后的完整候选列表（caller 自行 slice 取前 N）。
+ *          硬筛后空集返回 []（与 selectResource 返回 null 的语义对齐）。
+ */
+export function rankResources(
+  resources: MediaResource[],
+  ctx: SelectionContext,
+): MediaResource[] {
+  const filtered = hardFilter(resources, ctx);
+  if (filtered.length === 0) return [];
+  return preSort(filtered);
+}
+
 /** 构造 LLM 候选摘要。 */
 function buildCandidateSummary(resources: MediaResource[], ctx: SelectionContext): string {
   const lines = resources.map((r, idx) => {
@@ -110,12 +129,11 @@ export async function selectResource(
   ctx: SelectionContext,
   opts: SelectResourceOpts = {},
 ): Promise<MediaResource | null> {
-  const filtered = hardFilter(resources, ctx);
-  if (filtered.length === 0) return null;
+  const sorted = rankResources(resources, ctx);
+  if (sorted.length === 0) return null;
 
   const cap = opts.llmCandidatesCap ?? 10;
   const threshold = opts.confidenceThreshold ?? 0.5;
-  const sorted = preSort(filtered);
   const candidates = sorted.slice(0, cap);
 
   // 单候选：无需 LLM，直接返回（节省一次模型调用）。

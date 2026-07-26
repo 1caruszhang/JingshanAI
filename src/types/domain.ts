@@ -8,6 +8,7 @@ export type View =
   | 'contentProduction'
   | 'agentPlaza'
   | 'distributionPlaza'
+  | 'distributionResults'
   | 'comingSoon'
   | 'aiAgent'
   | 'kbIngest'
@@ -504,10 +505,10 @@ export interface PublishRecord {
   actual_price?: number | null;
   published_at?: string | null;
   created_at: string;
-  // T7/#130: 超级媒介发布链路附加列（legacy 渠道永为 null）
-  order_sn?: string | null;
-  resource_id?: number | null;
-  preview_url?: string | null;
+  // 注：chaojimeijie 内部字段（order_sn / resource_id / preview_url）刻意不在
+  // 前端 PublishRecord 类型上声明——它们是后端 publisher/poller/reaper 的实现
+  // 细节（订单号、资源主键、OSS 预览 URL），不应暴露到 renderer（spec #153 / #159）。
+  // 主进程服务直接走原生 SQL 查列；IPC 出参只回公开字段，handler 用显式列名 SELECT。
 }
 
 // 渠道发布聚合统计（广场「超级媒介」分区上半区数据源）

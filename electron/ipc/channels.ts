@@ -284,6 +284,19 @@ export interface IpcChannels {
     }>;
   };
 
+  // 超级媒介：推荐资源（T4 / #157 审核后推荐区数据源）
+  // 复用 selectResource 的硬筛 + 预排逻辑（hardFilter + preSort），按
+  // 「行业匹配 + price ASC + pcWeight DESC」产排序候选，取前 N（默认 5）作为推荐。
+  // 不调 LLM（推荐是列表场景，避免每次审核页渲染都触发模型调用；单选才走 LLM）。
+  // 返回 recommendedIds：用户在 UI 据此标记「推荐」badge；resources 全量仍由
+  // chaojimeijie:listResources 单独拉取（T3 广场 / T4 推荐区共享同一渲染层）。
+  // 凭据缺失/不可用时兜底返回空数组，不抛错——前端隐藏推荐区即可。
+  'chaojimeijie:recommendResources': (params: {
+    artifactId: number;
+    projectId: number;
+    limit?: number;
+  }) => number[];
+
   // 可见性
   'visibility:check': (params: {publishRecordId: number; query?: string}) => VisibilityCheck;
 

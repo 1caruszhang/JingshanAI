@@ -1,4 +1,4 @@
-import {buildEvidencePack} from '../ragService.ts';
+import {listFacts} from '../facts/factRepository.ts';
 import {chat} from '../llmService.ts';
 import {getDb} from '../../db/connection.ts';
 import type {QuestionPoolItem} from '@/types/domain';
@@ -34,14 +34,18 @@ function mapRow(row: QuestionPoolRow): QuestionPoolItem {
 }
 
 export async function generateQuestions(projectId: number): Promise<QuestionPoolItem[]> {
-  const evidence = await buildEvidencePack(projectId, '');
+  // 直接读已确认事实，不调 buildEvidencePack。
+  // 问题生成只消费 facts 列表（不需要向量召回的 chunks），传空 query 给
+  // buildEvidencePack 会触发 embedding API 400（空串被视为 input 缺失）。
+  // 这里用 listFacts 直接查 confirmed facts，绕开冗余的向量检索。
+  const {facts} = listFacts({projectId, status: 'confirmed'});
 
-  if (evidence.facts.length === 0) {
+  if (facts.length === 0) {
     return [];
   }
 
-  const formattedFacts = evidence.facts
-    .map((f) => `- [${f.factType}] ${f.factKey}: ${f.factValue ?? ''}`)
+  const formattedFacts = facts
+    .map((f) => `- [${f.fact_type}] ${f.fact_key}: ${f.fact_value ?? ''}`)
     .join('\n');
 
   const messages = [

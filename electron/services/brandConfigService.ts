@@ -159,3 +159,18 @@ export function updateBrandConfig(
 export function assembleBrandConfig(projectId: number): BrandConfig {
   return getBrandConfig(projectId);
 }
+
+/**
+ * 检测项目是否已配置品牌配置（行存在）。
+ *
+ * getBrandConfig 在行缺失时返回全空默认值，无法区分「未配置」与「配置为空」。
+ * 本函数供 GEOFlow 阶段状态聚合使用——判断 ① 企业资料阶段是否「完成」。
+ * 仅检测行存在性，不解析 JSON 列内容。
+ */
+export function existsBrandConfig(projectId: number): boolean {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT 1 FROM project_brand_configs WHERE project_id = ? LIMIT 1')
+    .get(projectId);
+  return row !== undefined;
+}

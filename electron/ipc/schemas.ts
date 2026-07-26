@@ -325,6 +325,17 @@ export const ChaojimeijieListResourcesSchema = z
   })
   .optional();
 
+/**
+ * chaojimeijie:recommendResources 入参校验（T4 / #157 审核后推荐区）。
+ * artifactId/projectId 必填（用于读文章标题 + 项目行业作为硬筛上下文）；
+ * limit 可选，默认 5，上限 20（避免推荐列表过长失去「精选」语义）。
+ */
+export const ChaojimeijieRecommendResourcesSchema = z.object({
+  artifactId: z.number().int().positive(),
+  projectId: z.number().int().positive(),
+  limit: z.number().int().positive().max(20).optional(),
+});
+
 // Visibility
 export const VisibilityCheckSchema = z.object({
   publishRecordId: z.number().int().positive(),
@@ -421,11 +432,9 @@ export const PipelineRunSchema = z.object({
 /**
  * GEOFlow 阶段状态聚合：geoflow:stageStatus 的 Zod schema。
  *
- * 仅需 projectId 入参，后端聚合 7 阶段状态返回。
+ * 前端直接传单 number（projectId），对齐 question:list 等单 number IPC 模式。
  */
-export const GeoflowStageStatusSchema = z.object({
-  projectId: z.number().int().positive(),
-});
+export const GeoflowStageStatusSchema = z.number().int().positive();
 
 // 用户设置（#37 登录信息进设置）
 export const SettingsUpdateSchema = z.object({

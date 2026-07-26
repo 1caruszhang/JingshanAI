@@ -146,3 +146,31 @@ export function removeSourceDecision(projectId: number, targetQuestion: string, 
     `DELETE FROM source_decisions WHERE project_id = ? AND target_question = ? AND url = ?`,
   ).run(projectId, targetQuestion, url);
 }
+
+/**
+ * 按项目维度聚合计源决策（跨所有 target_question）。
+ *
+ * listSourceDecisions 按 project+question 两键查；GEOFlow 阶段状态聚合需要项目级
+ * 总览（一个项目可能为多个问题分别采纳过信源），故提供此聚合方法。返回 adopted
+ * 与 skipped 的计数，供 ④ 信源发现阶段判定完成度。
+ */
+export function countSourceDecisionsByProject(
+  projectId: number,
+): {adopted: number; skipped: number} {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT decision, COUNT(*) AS cnt
+       FROM source_decisions
+       WHERE project_id = ?
+       GROUP BY decision`,
+    )
+    .all(projectId) as Array<{decision: string; cnt: number}>;
+  let adopted = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    if (row.decision === 'adopted') adopted = row.cnt;
+    else if (row.decision === 'skipped') skipped = row.cnt;
+  }
+  return {adopted, skipped};
+}

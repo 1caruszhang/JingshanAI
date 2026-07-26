@@ -19,7 +19,7 @@ describe('startReaperScheduler', () => {
       runImmediately: true,
       passRunner: async () => {
         passes++;
-        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: []};
+        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: [], orphanArtifactsReaped: 0};
       },
     });
     try {
@@ -38,7 +38,7 @@ describe('startReaperScheduler', () => {
       runImmediately: false,
       passRunner: async () => {
         passes++;
-        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: []};
+        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: [], orphanArtifactsReaped: 0};
       },
     });
     try {
@@ -56,7 +56,7 @@ describe('startReaperScheduler', () => {
       runImmediately: false, // 关掉立即触发，专心测 stop
       passRunner: async () => {
         passes++;
-        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: []};
+        return {scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: [], orphanArtifactsReaped: 0};
       },
     });
     stop();
@@ -68,7 +68,7 @@ describe('startReaperScheduler', () => {
     const stop = startReaperScheduler({
       intervalMs: 60_000,
       runImmediately: false,
-      passRunner: async () => ({scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: []}),
+      passRunner: async () => ({scanned: 0, redispatched: 0, failed: 0, skipped: 0, results: [], orphanArtifactsReaped: 0}),
     });
     stop();
     stop();

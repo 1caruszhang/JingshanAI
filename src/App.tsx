@@ -8,6 +8,7 @@ import ChatInterface from './components/chat/ChatInterface';
 import HumanReviewView from './components/drafts/HumanReviewView';
 import AgentPlazaView from './components/agent-plaza/AgentPlazaView';
 import DistributionPlazaView from './components/distribution-plaza/DistributionPlazaView';
+import DistributionResultsView from './components/distribution-results/DistributionResultsView';
 import ComingSoonView from './components/coming-soon/ComingSoonView';
 import ErrorBoundary from './components/ErrorBoundary';
 import KbIngestPanel from './components/knowledge-base/KbIngestPanel';
@@ -49,6 +50,7 @@ const viewComponents: Record<View, React.ComponentType> = {
   contentProduction: ContentProductionWorkbench,
   agentPlaza: AgentPlazaView,
   distributionPlaza: DistributionPlazaView,
+  distributionResults: DistributionResultsView,
   comingSoon: ComingSoonView,
   aiAgent: ChatInterface,
   kbIngest: KbIngestWrapper,
