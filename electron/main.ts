@@ -65,7 +65,7 @@ let stopReaper: (() => void) | null = null;
 // T7/#130: chaojimeijie 订单轮询 scheduler handle——同理退出时清 interval。
 let stopChaojimeijiePoller: (() => void) | null = null;
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Validate all Skill definitions at startup — throws if any SKILL.md is malformed
   try {
     const skills = loadAllSkills();
@@ -90,6 +90,69 @@ app.whenReady().then(() => {
   // 记录，批量查 /media/order/query，命中 status=4 转 published + 触发 visibility。
   // 与 reaper 正交：reaper 扫 agent_tasks，本 scheduler 扫 publish_records。
   stopChaojimeijiePoller = startChaojimeijiePollerScheduler();
+
+  // E2E 测试模式（NODE_ENV=e2e + E2E_MOCK_PUBLISHER=1）：注入 mock publisher +
+  // mock poller，避免 E2E 触发真实付费订单/OSS 上传。生产构建（NODE_ENV 未设或
+  // production）此块不执行。mock publisher 走 pending→publishing 写假 order_sn，
+  // mock poller pass 立即把所有 publishing 的 chaojimeijie 记录转 published。
+  if (process.env.NODE_ENV === 'e2e' && process.env.E2E_MOCK_PUBLISHER === '1') {
+    const {overrideRegistry} = await import('./services/publish/publisherRegistry.ts');
+    const {transitionPublish, safeTransitionPublish} = await import(
+      './services/publish/publishWorkflowService.ts'
+    );
+    const db = getDb();
+    overrideRegistry(
+      new Map([
+        [
+          'chaojimeijie',
+          {
+            channelType: 'chaojimeijie',
+            publish: async (input: {publishRecordId: number; artifactId: number; projectId: number; title: string}) => {
+              const orderSn = `e2e-mock-${input.publishRecordId}-${Date.now()}`;
+              const previewUrl = 'https://oss.jingshanai.com/e2e-mock-preview.html';
+              transitionPublish(input.publishRecordId, 'publishing', {trigger: 'e2e_mock'}, db);
+              db.prepare(
+                `UPDATE publish_records SET order_sn = ?, resource_id = ?, preview_url = ? WHERE id = ?`,
+              ).run(orderSn, 999, previewUrl, input.publishRecordId);
+              return {partnerSn: 'E2E-MOCK', orderSn, previewUrl, resourceId: 999};
+            },
+          },
+        ],
+      ]),
+    );
+    // 替换真实 poller 为 mock：5s 一次扫 publishing 的 chaojimeijie 记录 → 立即转 published
+    stopChaojimeijiePoller();
+    stopChaojimeijiePoller = startChaojimeijiePollerScheduler({
+      intervalMs: 5_000,
+      passRunner: async () => {
+        const rows = db
+          .prepare(
+            `SELECT id, order_sn FROM publish_records WHERE status = 'publishing' AND channel_type = 'chaojimeijie'`,
+          )
+          .all() as {id: number; order_sn: string}[];
+        for (const r of rows) {
+          safeTransitionPublish(
+            r.id,
+            'published',
+            {
+              trigger: 'e2e_mock_poll',
+              publishedUrl: 'https://e2e-mock.example.com/published',
+              externalId: r.order_sn,
+            },
+            db,
+          );
+        }
+        return {
+          scanned: rows.length,
+          processed: rows.length,
+          published: rows.length,
+          failed: 0,
+          errors: 0,
+        };
+      },
+    });
+    console.log('[e2e] mock publisher + poller injected (E2E_MOCK_PUBLISHER=1)');
+  }
 });
 
 app.on('before-quit', (e) => {
