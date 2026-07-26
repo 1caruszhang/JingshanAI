@@ -239,25 +239,79 @@ async function generateByType(
     };
   }
 
-  // news / review / consultation：单次 callSkillLlm（skill body 已含完整规范）。
-  // 富字段（serviceScope/painPoints 等）透传到 structuredFields，写库落 metadata_json。
+  // news / review / consultation：带空 content 兜底重试（#147-finding / #150）。
+  return generateTypedArticleWithRetry(articleType, ctx, {llmFn: callSkillLlm});
+}
+
+/**
+ * news/review/consultation 的单次 callSkillLlm + 空 content 兜底重试（#147-finding / #150）。
+ *
+ * 之前 pipeline 在三类生成返回空 content 时直接 `throw new Error('content 为空')`，
+ * 静默失败且无上下文。现改为：
+ *  - attempt 1：标准 prompt 调用。content 非空 → 返回。
+ *  - attempt 2（仅当 attempt 1 返回 null / 非 JSON / content 为空/纯空白时触发）：
+ *    在 systemPromptExtra 显式告知 LLM 上次返回了空 content，必须产出非空 content
+ *    的合法 JSON。
+ *  - attempt 2 仍空 → 抛带上下文的明确错误（含最后一次响应摘要），不静默 failed。
+ *
+ * ranking 不走本路径（它有自己的 4 步子序列与各自的 Zod 报错）。
+ *
+ * @param opts.llmFn 可注入的 LLM 调用函数（默认 callSkillLlm），便于单测 stub。
+ */
+export async function generateTypedArticleWithRetry(
+  articleType: 'news' | 'review' | 'consultation',
+  ctx: {
+    projectName: string;
+    targetQuestion: string;
+    title?: string;
+    eventSummary?: string;
+    evidence: EvidencePack;
+    brandConfig: BrandConfig;
+  },
+  opts: {
+    llmFn?: typeof callSkillLlm;
+    maxAttempts?: number;
+  } = {},
+): Promise<TypeGenerationResult> {
+  const llmFn = opts.llmFn ?? callSkillLlm;
+  const maxAttempts = opts.maxAttempts ?? 2;
   const skillDir = `${articleType}-article-generation`;
   const userPrompt = buildTypedUserPrompt(articleType, ctx);
-  const parsed = await callSkillLlm({skillDir, userPrompt});
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error(`${articleType} 生成失败：LLM 未返回合法 JSON`);
+
+  let lastParsed: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const systemPromptExtra =
+      attempt === 1
+        ? undefined
+        : `【重要】你上一次调用返回了空的 content 字段。本次必须输出合法 JSON，且 content 字段必须是完整的 Markdown 正文（不得为空字符串或纯空白）。请确保输出包含 title、content（非空）、confidence 三个必需字段。`;
+
+    const parsed = await llmFn({skillDir, userPrompt, systemPromptExtra});
+    lastParsed = parsed;
+
+    if (!parsed || typeof parsed !== 'object') {
+      // 非法 JSON：继续下一次重试（若有额度）
+      continue;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const title = typeof obj.title === 'string' ? obj.title : ctx.title?.trim() || ctx.targetQuestion;
+    const content = typeof obj.content === 'string' ? obj.content : '';
+    const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.5;
+    if (content.trim()) {
+      // 非空 content → 返回（含 attempt 1 命中的 fast-path）
+      const structuredFields: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k !== 'title' && k !== 'content' && k !== 'confidence') structuredFields[k] = v;
+      }
+      return {title, content, confidence, structuredFields};
+    }
+    // content 为空/纯空白：继续下一次重试（若有额度）
   }
-  const obj = parsed as Record<string, unknown>;
-  const title = typeof obj.title === 'string' ? obj.title : ctx.title?.trim() || ctx.targetQuestion;
-  const content = typeof obj.content === 'string' ? obj.content : '';
-  const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0.5;
-  if (!content) throw new Error(`${articleType} 生成失败：content 为空`);
-  // 富字段透传（排除已提取的 title/content/confidence）
-  const structuredFields: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (k !== 'title' && k !== 'content' && k !== 'confidence') structuredFields[k] = v;
-  }
-  return {title, content, confidence, structuredFields};
+
+  // maxAttempts 全部失败 → 带上下文的明确报错（不静默 failed）
+  const lastResponseSnippet = JSON.stringify(lastParsed).slice(0, 200);
+  throw new Error(
+    `${articleType} 生成失败：LLM ${maxAttempts} 次调用均返回空 content（attempts=${maxAttempts}, lastResponse=${lastResponseSnippet}）`,
+  );
 }
 
 /** 构造 news/review/consultation 的 user prompt（注入品牌配置 + evidence）。 */

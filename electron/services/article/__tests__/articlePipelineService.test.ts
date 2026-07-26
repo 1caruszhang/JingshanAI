@@ -3,12 +3,15 @@
  *
  * #135/T3c: pipeline 骨架的纯函数层测试（步骤 5/6/7 + 类型解析）。
  * #142/T2-a: task 生命周期 helpers 测试（ensurePipelineTask / progress / complete / fail）。
+ * #150: news/review/consultation 空 content 兜底重试（generateTypedArticleWithRetry）测试。
  *
  * 测试策略（#50）：
  *   - checkCompliance / checkGeoSignals / countWords / resolveArticleType：纯函数，直接断言。
  *   - task helpers + createArticle 的 task_id 关联：注入 recording mock db
  *     （参考 articleWorkflowService.test.ts 的 makeDb 模式），断言发出的 SQL 语句 +
  *     参数，无需真 SQLite / LLM。
+ *   - generateTypedArticleWithRetry（#150）：接受注入式 llmFn stub，覆盖 attempt 1
+ *     命中 / 空 content 触发重试 / 重试仍空抛带上下文错误 / null 触发重试 4 条路径。
  *
  * executeArticlePipeline 主入口的端到端串联（getProject / buildEvidencePack /
  * callSkillLlm 等外部依赖）靠 reading-the-code 保证——8 步线性调用，每个 task
@@ -27,11 +30,14 @@ import {
   updateTaskProgress,
   completePipelineTask,
   failPipelineTask,
+  generateTypedArticleWithRetry,
   type ExecuteArticlePipelineInput,
 } from '../articlePipelineService.ts';
 import {createArticle} from '../articleRepository.ts';
 import type {BrandConfig} from '@/types/domain';
 import type {getDb} from '../../../db/connection.ts';
+import type {EvidencePack} from '../../ragService.ts';
+import type {callSkillLlm} from '../../agent/skillLlm.ts';
 
 type Db = ReturnType<typeof getDb>;
 
@@ -432,6 +438,180 @@ describe('createArticle — task_id 关联 agent_artifacts（#142/T2-a）', () =
     const ins = stmts.find((s) => /INSERT INTO agent_artifacts/.test(s.sql));
     assert.ok(ins);
     assert.equal(ins!.args[1], null, 'task_id 绑定为 null');
+  });
+});
+
+// ── generateTypedArticleWithRetry — news/review/consultation 空 content 兜底（#150）──
+
+/** 最小 EvidencePack（重试 helper 不读 evidence 细节，只透传给 prompt builder）。 */
+function emptyEvidence(): EvidencePack {
+  return {
+    projectId: 1,
+    query: 'test',
+    facts: [],
+    chunks: [],
+    missingFields: [],
+    riskWarnings: [],
+  };
+}
+
+/** 重试 helper 的最小 ctx（标题/事件摘要等都可选）。 */
+function retryCtx(): {
+  projectName: string;
+  targetQuestion: string;
+  evidence: EvidencePack;
+  brandConfig: BrandConfig;
+} {
+  return {
+    projectName: '测试项目',
+    targetQuestion: '锦江开锁哪家强？',
+    evidence: emptyEvidence(),
+    brandConfig: emptyBrandConfig(),
+  };
+}
+
+/**
+ * stub LLM fn：按预设队列依次返回值。记录每次调用的 args（用于断言 attempt 2
+ * 携带了 systemPromptExtra 提示 LLM content 不能为空）。
+ */
+function makeQueuedLlmFn(queue: unknown[]): {
+  fn: typeof callSkillLlm;
+  calls: {skillDir: string; systemPromptExtra?: string; userPrompt: string}[];
+} {
+  const calls: {skillDir: string; systemPromptExtra?: string; userPrompt: string}[] = [];
+  let i = 0;
+  const fn = ((args: {skillDir: string; systemPromptExtra?: string; userPrompt: string}) => {
+    calls.push(args);
+    return Promise.resolve(i < queue.length ? queue[i++] : null);
+  }) as typeof callSkillLlm;
+  return {fn, calls};
+}
+
+describe('generateTypedArticleWithRetry — news/review/consultation 空 content 兜底（#150 修 #147-finding）', () => {
+  it('attempt 1 返回非空 content → 直接返回，只调一次 llmFn', async () => {
+    const {fn, calls} = makeQueuedLlmFn([
+      {title: '标题A', content: '这是完整正文', confidence: 0.8},
+    ]);
+
+    const result = await generateTypedArticleWithRetry('news', retryCtx(), {llmFn: fn});
+
+    assert.equal(calls.length, 1, 'attempt 1 命中后不应再调 attempt 2');
+    assert.equal(result.title, '标题A');
+    assert.equal(result.content, '这是完整正文');
+    assert.equal(result.confidence, 0.8);
+    assert.equal(calls[0]!.systemPromptExtra, undefined, 'attempt 1 不带 systemPromptExtra');
+  });
+
+  it('attempt 1 返回空 content → attempt 2 带 systemPromptExtra 重试，命中后返回 attempt 2 的结果', async () => {
+    const {fn, calls} = makeQueuedLlmFn([
+      {title: '标题A', content: '', confidence: 0.5}, // attempt 1 空 content
+      {title: '标题B', content: '重试后正文', confidence: 0.7}, // attempt 2
+    ]);
+
+    const result = await generateTypedArticleWithRetry('review', retryCtx(), {llmFn: fn});
+
+    assert.equal(calls.length, 2, '应触发 attempt 2 重试');
+    assert.ok(
+      typeof calls[1]!.systemPromptExtra === 'string' && calls[1]!.systemPromptExtra.length > 0,
+      'attempt 2 应携带非空 systemPromptExtra',
+    );
+    assert.ok(
+      /空 content|必须|非空/.test(calls[1]!.systemPromptExtra!),
+      'systemPromptExtra 应明确告知 LLM 上次 content 为空',
+    );
+    assert.equal(result.title, '标题B', '应采用 attempt 2 的结果');
+    assert.equal(result.content, '重试后正文');
+    assert.equal(result.confidence, 0.7);
+  });
+
+  it('attempt 1 返回纯空白 content（仅空格/换行）→ 触发 attempt 2', async () => {
+    const {fn, calls} = makeQueuedLlmFn([
+      {title: 'A', content: '   \n\t  ', confidence: 0.5},
+      {title: 'B', content: '有效正文', confidence: 0.6},
+    ]);
+
+    const result = await generateTypedArticleWithRetry('consultation', retryCtx(), {llmFn: fn});
+
+    assert.equal(calls.length, 2, '纯空白 content 应被视为空，触发重试');
+    assert.equal(result.content, '有效正文');
+  });
+
+  it('attempt 1 返回 null（LLM 非法 JSON）→ attempt 2 触发，命中后返回', async () => {
+    const {fn, calls} = makeQueuedLlmFn([
+      null,
+      {title: 'B', content: '有效正文', confidence: 0.6},
+    ]);
+
+    const result = await generateTypedArticleWithRetry('news', retryCtx(), {llmFn: fn});
+
+    assert.equal(calls.length, 2, 'null 应触发重试');
+    assert.equal(result.content, '有效正文');
+  });
+
+  it('两次均返回空 content → 抛带上下文的明确错误（不静默 failed）', async () => {
+    const {fn} = makeQueuedLlmFn([
+      {title: 'A', content: '', confidence: 0.5},
+      {title: 'B', content: '', confidence: 0.5},
+    ]);
+
+    await assert.rejects(
+      () => generateTypedArticleWithRetry('review', retryCtx(), {llmFn: fn}),
+      (err: unknown) => {
+        assert.ok(err instanceof Error, '应抛 Error');
+        const msg = (err as Error).message;
+        assert.match(msg, /review 生成失败/, '错误前缀含 articleType');
+        assert.match(msg, /次调用均返回空 content/, '错误文案含「次调用均返回空 content」');
+        assert.match(msg, /attempts=2/, '错误含 attempts 上下文');
+        assert.match(msg, /lastResponse=/, '错误含 lastResponse 摘要');
+        return true;
+      },
+    );
+  });
+
+  it('两次均返回 null → 抛带上下文的明确错误', async () => {
+    const {fn} = makeQueuedLlmFn([null, null]);
+
+    await assert.rejects(
+      () => generateTypedArticleWithRetry('news', retryCtx(), {llmFn: fn}),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match((err as Error).message, /news 生成失败：LLM 2 次调用均返回空 content/);
+        assert.match((err as Error).message, /lastResponse=null/);
+        return true;
+      },
+    );
+  });
+
+  it('structuredFields 透传：除 title/content/confidence 外的键写入 structuredFields', async () => {
+    const {fn} = makeQueuedLlmFn([
+      {
+        title: 'T',
+        content: '正文',
+        confidence: 0.5,
+        serviceScope: '全国',
+        painPoints: ['点A', '点B'],
+      },
+    ]);
+
+    const result = await generateTypedArticleWithRetry('review', retryCtx(), {llmFn: fn});
+
+    assert.equal(result.structuredFields?.serviceScope, '全国');
+    assert.deepEqual(result.structuredFields?.painPoints, ['点A', '点B']);
+    assert.equal(result.structuredFields?.title, undefined, 'title 不应重复写入 structuredFields');
+    assert.equal(result.structuredFields?.content, undefined, 'content 不应重复写入 structuredFields');
+  });
+
+  it('maxAttempts 可配置：maxAttempts=1 时 attempt 1 空 content 直接抛错', async () => {
+    const {fn, calls} = makeQueuedLlmFn([{title: 'A', content: '', confidence: 0.5}]);
+
+    await assert.rejects(
+      () => generateTypedArticleWithRetry('news', retryCtx(), {llmFn: fn, maxAttempts: 1}),
+      (err: unknown) => {
+        assert.match((err as Error).message, /attempts=1/);
+        return true;
+      },
+    );
+    assert.equal(calls.length, 1, 'maxAttempts=1 时只调一次');
   });
 });
 
