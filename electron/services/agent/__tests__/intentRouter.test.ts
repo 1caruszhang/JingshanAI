@@ -322,7 +322,7 @@ describe('route() #147-finding — semanticMatch 健壮兜底', () => {
     }];
   }
 
-  it('空 content：chatFn 返回 {content:""} → fallback，不抛、打 empty content 日志', async () => {
+  it('空 content：chatFn 返回 {content:""} → fallback，不抛、打 empty content 日志（含 raw 片段）', async () => {
     const [calls, restore] = captureWarn();
     try {
       const chatFn: ChatFn = async () => ({content: ''});
@@ -331,22 +331,27 @@ describe('route() #147-finding — semanticMatch 健壮兜底', () => {
       if (result.type === 'fallback') {
         assert.equal(result.mode, 'status_diagnosis');
       }
-      // 明确日志包含 'empty content'，且不含旧的泛化 'falling back' 文案前缀。
+      // 明确日志包含 'empty content' + 原始响应片段（即使是空串也打 raw snippet），
+      // 且不含旧的泛化 'falling back' 文案前缀。
       const joined = calls.join('\n');
       assert.match(joined, /empty content/, '应打 empty content 分类日志');
+      assert.match(joined, /raw snippet/, '应包含原始响应片段（raw snippet）');
       assert.doesNotMatch(joined, /semantic match failed, falling back/);
     } finally {
       restore();
     }
   });
 
-  it('仅空白 content：chatFn 返回 {content:"   \\n  "} → fallback，打 empty content 日志', async () => {
+  it('仅空白 content：chatFn 返回 {content:"   \\n  "} → fallback，打 empty content 日志（含 raw 片段）', async () => {
     const [calls, restore] = captureWarn();
     try {
       const chatFn: ChatFn = async () => ({content: '   \n  '});
       const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
       assert.equal(result.type, 'fallback');
-      assert.match(calls.join('\n'), /empty content/);
+      const joined = calls.join('\n');
+      assert.match(joined, /empty content/);
+      // 空白被 trim 后仍应作为 raw snippet 打出来（JSON.stringify 让空白可见）。
+      assert.match(joined, /raw snippet/);
     } finally {
       restore();
     }
@@ -400,7 +405,7 @@ describe('route() #147-finding — semanticMatch 健壮兜底', () => {
     assert.equal(result.skillName, 'fact.extract');
   });
 
-  it('chatFn 抛错：fallback，日志带 LLM call failed 前缀与错误消息', async () => {
+  it('chatFn 抛错（无 response body）：fallback，日志带 LLM call failed 前缀、错误消息与 response snippet 占位', async () => {
     const [calls, restore] = captureWarn();
     try {
       const chatFn: ChatFn = async () => {
@@ -411,6 +416,29 @@ describe('route() #147-finding — semanticMatch 健壮兜底', () => {
       const joined = calls.join('\n');
       assert.match(joined, /LLM call failed/);
       assert.ok(joined.includes('upstream timeout'), '日志应包含原始错误消息');
+      assert.match(joined, /response snippet/, '应包含 response snippet 字段');
+      assert.match(joined, /no response body on error/, '无 response body 时打占位文本');
+    } finally {
+      restore();
+    }
+  });
+
+  it('chatFn 抛错且 err 带 response.content：fallback，日志 response snippet 取自 err.response.content', async () => {
+    const [calls, restore] = captureWarn();
+    try {
+      const chatFn: ChatFn = async () => {
+        const err = new Error('upstream 500');
+        // 模拟部分 SDK 错误把上游响应体挂在 err.response.content 上。
+        (err as Error & {response?: {content?: unknown}}).response = {
+          content: '{"error":"rate limited","retry_after":30}',
+        };
+        throw err;
+      };
+      const result = await route(noPhraseMessage, ctx, {blockHook: allowAll, chatFn});
+      assert.equal(result.type, 'fallback');
+      const joined = calls.join('\n');
+      assert.match(joined, /LLM call failed/);
+      assert.ok(joined.includes('rate limited'), 'response snippet 应取自 err.response.content');
     } finally {
       restore();
     }
