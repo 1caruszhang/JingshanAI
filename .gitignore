@@ -17,9 +17,10 @@ doc
 .claude/worktrees/
 .zcode/
 
-# Playwright test artifacts (#119)
+# Playwright test artifacts (#119, #147)
 test-results/
 playwright-report/
+.last-fail/
 
 # Vendored external skill library — kept as a local reference copy only.
 # Runtime consumes skills/geo-* instead; geo_skills/ is a duplicate of the
