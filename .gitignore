@@ -26,6 +26,10 @@ playwright-report/
 # upstream GEOlyAI/geo repo and not imported by any code.
 geo_skills/
 
+# GEOFlow 参考实现（PHP/Laravel），本地参考用，不入库（49MB）。
+# 本次 GEOFlow 收敛重构的 TS 移植在 electron/services/geoflow/，不依赖此目录。
+参考/
+
 # Reference & sample content (binary templates, persona drafts — not source)
 template/
 skills/geo客户报告生成器/
