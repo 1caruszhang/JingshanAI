@@ -110,7 +110,7 @@ function extractOutputText(raw: unknown): string {
   if (typeof raw !== 'object' || raw == null) return '';
   const r = raw as Record<string, unknown>;
 
-  // 火山方舟常见字段：output_text 或 output[].content.text
+  // 火山方舟常见字段：output_text 或 output[].content[.text]
   if (typeof r.output_text === 'string') return r.output_text;
 
   const output = r.output;
@@ -120,12 +120,31 @@ function extractOutputText(raw: unknown): string {
         if (typeof item !== 'object' || item == null) return '';
         const i = item as Record<string, unknown>;
         const content = i.content;
+        // content 是字符串：直接取
         if (typeof content === 'string') return content;
-        if (typeof content === 'object' && content != null) {
+        if (content == null) {
+          // 无 content 字段，退回 item.text
+          if (typeof i.text === 'string') return i.text;
+          return '';
+        }
+        // content 是数组：豆包 responses 实际格式 content[{type:'output_text', text:'...'}]
+        if (Array.isArray(content)) {
+          return content
+            .map((c: unknown) => {
+              if (typeof c === 'string') return c;
+              if (typeof c === 'object' && c != null) {
+                const co = c as Record<string, unknown>;
+                if (typeof co.text === 'string') return co.text;
+              }
+              return '';
+            })
+            .join('');
+        }
+        // content 是对象：content.text
+        if (typeof content === 'object') {
           const c = content as Record<string, unknown>;
           if (typeof c.text === 'string') return c.text;
         }
-        if (typeof i.text === 'string') return i.text;
         return '';
       })
       .join('');

@@ -49,6 +49,16 @@ export interface TransitionOptions {
   passed?: boolean;
   /** 完整审核数据，写 article_reviews.review_json（与 reviewNote 合并）。 */
   reviewJson?: unknown;
+  /**
+   * 审核评分（0-100），写 article_reviews.score。
+   * claim/geo 自动检测会产出 score；人工审核一般不填。
+   */
+  score?: number;
+  /**
+   * 风险提示列表，写 article_reviews.risk_warnings_json（JSON 数组）。
+   * claim/geo 自动检测会产出 riskWarnings。
+   */
+  riskWarnings?: string[];
   /** 特殊场景强制覆盖（admin），默认 false。true 时跳过转换图校验。 */
   allowOverride?: boolean;
 }
@@ -264,15 +274,18 @@ export function transitionArticle(
       };
       db.prepare(
         `INSERT INTO article_reviews
-         (artifact_id, project_id, review_type, reviewer, passed, review_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (artifact_id, project_id, review_type, reviewer, passed, score,
+          review_json, risk_warnings_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         artifactId,
         artifact?.project_id ?? 0,
         reviewType,
         opts.reviewer ?? 'system',
         opts.passed === false ? 0 : 1,
+        opts.score ?? null,
         JSON.stringify(reviewJson),
+        opts.riskWarnings ? JSON.stringify(opts.riskWarnings) : null,
         now,
       );
     }
