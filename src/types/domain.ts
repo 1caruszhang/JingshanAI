@@ -14,13 +14,14 @@ export type View =
   | 'humanReview';
 
 // 通用状态枚举
+// #124/T4: 收窄——planning / waiting_approval / waiting_external_result 从未
+// 被任何代码写过，已删除。created（agentTask:create INSERT 态）/ cancelled
+// （agentTask:cancel 终态）保留，但不在 taskStateManager 转换图内（created
+// 是瞬态立即转 running；cancelled 是带外终态）。转换图覆盖 6 个活跃流转态。
 export type TaskStatus =
   | 'created'
-  | 'planning'
   | 'running'
   | 'waiting_user_input'
-  | 'waiting_approval'
-  | 'waiting_external_result'
   | 'paused'
   | 'retrying'
   | 'completed'
