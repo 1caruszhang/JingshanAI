@@ -9,6 +9,7 @@ import type {
   ArticleReview,
   ArticleType,
   BrandConfig,
+  GeoFlowStageStatus,
   ChatMessage,
   EnterpriseFact,
   FactReviewIntent,
@@ -16,6 +17,7 @@ import type {
   InterruptDecision,
   Project,
   PublishRecord,
+  PublishStatus,
   QuestionPoolItem,
   RankingArticleParams,
   ReflectionHypothesis,
@@ -92,6 +94,38 @@ interface PublishExecuteInput {
   publishedUrl?: string;
   externalId?: string;
   actualPrice?: number;
+}
+
+/**
+ * publish:run 入参（#154/T1，对齐 pipeline:run 哲学）。
+ *
+ * 单 IPC 一次调用把一篇已审核通过的文章分发到多个超级媒介资源。后端事务 plan
+ * + per-record execute + 结构化结果返回；前端拿 results 直接渲染时间轴。
+ */
+interface PublishRunInput {
+  artifactId: number;
+  projectId: number;
+  /** 用户在 UI 选中的媒体列表（resources 来自 chaojimeijieApi.listResources）。 */
+  resources: Array<{
+    resourceId: number;
+    name: string;
+    channelType: string;
+    price?: number;
+  }>;
+}
+
+/**
+ * publish:run 返回值：每条 record 的最终状态（#154/T1）。
+ *
+ * status='publishing' 表示已提交到 publisher（等轮询转 published）；
+ * status='failed' 时 reason 给出可读原因。前端据 results 渲染时间轴。
+ */
+interface PublishRunResult {
+  results: Array<{
+    recordId: number;
+    status: PublishStatus;
+    reason?: string;
+  }>;
 }
 
 export interface IpcChannels {
@@ -230,6 +264,25 @@ export interface IpcChannels {
   'publish:approve': (params: {publishRecordIds: number[]; approved: boolean}) => void;
   'publish:execute': (params: PublishExecuteInput) => PublishRecord;
   'publish:status': (publishRecordId: number) => PublishRecord | null;
+  // #154/T1：单 IPC 批量分发（事务 plan + per-record execute + 结构化结果）
+  'publish:run': (params: PublishRunInput) => Promise<PublishRunResult>;
+
+  // 超级媒介：列出可选媒体资源（广场「超级媒介」分区下半区数据源）
+  // 字段从后端 MediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
+  // 凭据缺失或 API 失败时 handler 兜底返回 {total: 0, items: []}，不抛错。
+  'chaojimeijie:listResources': (opts?: {page?: number; size?: number}) => {
+    total: number;
+    items: Array<{
+      id: number;
+      name: string;
+      price: number;
+      channelType: number | null;
+      publishedRate: number | null;
+      newsSource: number | null;
+      recordSituation: number | null;
+      status: number;
+    }>;
+  };
 
   // 可见性
   'visibility:check': (params: {publishRecordId: number; query?: string}) => VisibilityCheck;
@@ -308,6 +361,10 @@ export interface IpcChannels {
     /** 复用既有 agent_tasks.id（聊天框入口传，Dashboard 入口不传→pipeline 自建）。 */
     taskId?: number;
   }) => ArticleGenerateResult;
+
+  // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
+  // 单一入口并行复用各领域 repository，返回 7 段聚合状态，避免前端 N+1 查询。
+  'geoflow:stageStatus': (projectId: number) => GeoFlowStageStatus[];
 
   // 窗口
   'window:minimize': () => void;

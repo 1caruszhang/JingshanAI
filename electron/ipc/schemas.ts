@@ -292,6 +292,39 @@ export const PublishExecuteSchema = z.object({
 
 export const PublishStatusSchema = z.number().int().positive();
 
+/**
+ * publish:run 入参校验（#154/T1，对齐 pipeline:run 哲学）。
+ *
+ * 单 IPC 批量分发：artifactId + projectId + resources（用户在广场选中的媒体列表）。
+ * resources 至少 1 条（空列表无意义，前端不应发起）；channelType 必填（目前恒为
+ * 'chaojimeijie'，但保留字段为后续多渠道扩展铺底座）。
+ */
+export const PublishRunSchema = z.object({
+  artifactId: z.number().int().positive(),
+  projectId: z.number().int().positive(),
+  resources: z
+    .array(
+      z.object({
+        resourceId: z.number().int().positive(),
+        name: z.string().min(1),
+        channelType: z.string().min(1),
+        price: z.number().nonnegative().optional(),
+      }),
+    )
+    .min(1, '至少选择一个媒体资源'),
+});
+
+/**
+ * chaojimeijie:listResources 入参校验（广场「超级媒介」分区）。
+ * page/size 均可选，默认 1/20，与 client.listResources 对齐。
+ */
+export const ChaojimeijieListResourcesSchema = z
+  .object({
+    page: z.number().int().positive().optional(),
+    size: z.number().int().positive().max(100).optional(),
+  })
+  .optional();
+
 // Visibility
 export const VisibilityCheckSchema = z.object({
   publishRecordId: z.number().int().positive(),
@@ -383,6 +416,15 @@ export const PipelineRunSchema = z.object({
   eventSummary: z.string().optional(),
   adoptedSources: z.array(SourceRecommendationSchema).optional(),
   taskId: z.number().int().positive().optional(),
+});
+
+/**
+ * GEOFlow 阶段状态聚合：geoflow:stageStatus 的 Zod schema。
+ *
+ * 仅需 projectId 入参，后端聚合 7 阶段状态返回。
+ */
+export const GeoflowStageStatusSchema = z.object({
+  projectId: z.number().int().positive(),
 });
 
 // 用户设置（#37 登录信息进设置）

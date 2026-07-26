@@ -1,4 +1,4 @@
-import { LayoutDashboard, Settings, BookOpen, Blocks, Sparkles, ChevronRight, Plus, ChevronDown, X, PanelLeftClose, Trash2, Database } from 'lucide-react';
+import { LayoutDashboard, Settings, BookOpen, Blocks, Sparkles, ChevronRight, Plus, ChevronDown, X, PanelLeftClose, Trash2, Database, Megaphone } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
@@ -21,10 +21,11 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-const mainMenu: { id: View; icon: React.ComponentType<{ className?: string }>; labelKey: 'dashboard' | 'contentProduction' | 'agentPlaza' | 'comingSoon' | 'aiAgent' }[] = [
+const mainMenu: { id: View; icon: React.ComponentType<{ className?: string }>; labelKey: 'dashboard' | 'contentProduction' | 'agentPlaza' | 'distributionPlaza' | 'comingSoon' | 'aiAgent' }[] = [
   { id: 'dashboard', icon: LayoutDashboard, labelKey: 'dashboard' },
   { id: 'contentProduction', icon: Database, labelKey: 'contentProduction' },
   { id: 'agentPlaza', icon: Blocks, labelKey: 'agentPlaza' },
+  { id: 'distributionPlaza', icon: Megaphone, labelKey: 'distributionPlaza' },
   { id: 'comingSoon', icon: Sparkles, labelKey: 'comingSoon' },
   { id: 'aiAgent', icon: Settings, labelKey: 'aiAgent' },
 ];

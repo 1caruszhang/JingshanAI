@@ -14,6 +14,7 @@ import {
   ArticleIdSchema,
   ArticleUpdateContentSchema,
   PipelineRunSchema,
+  GeoflowStageStatusSchema,
   AssistantHistorySchema,
   AssistantQueueListSchema,
   AssistantQueueUpdateSchema,
@@ -56,7 +57,9 @@ import {
   PublishApproveSchema,
   PublishExecuteSchema,
   PublishPlanSchema,
+  PublishRunSchema,
   PublishStatusSchema,
+  ChaojimeijieListResourcesSchema,
   RagAskSchema,
   ReflectionIdSchema,
   ReflectionListSchema,
@@ -99,6 +102,7 @@ import {
 import {listFacts} from '../services/facts/factRepository.ts';
 import {generateArticle, generateRankingArticleEntry} from '../services/article/articleGenerationService.ts';
 import {executeArticlePipeline} from '../services/article/articlePipelineService.ts';
+import {getStageStatuses} from '../services/geoflow/stageStatusService.ts';
 import {reviewClaims} from '../services/article/claimReviewService.ts';
 import {reviewGeo} from '../services/article/geoReviewService.ts';
 import {generateQuestions, selectQuestion, rejectQuestion, listQuestions} from '../services/article/questionPoolService.ts';
@@ -111,7 +115,8 @@ import {
   updateArticleContent,
 } from '../services/article/articleRepository.ts';
 import {transitionArticle, updateDraftContent} from '../services/article/articleWorkflowService.ts';
-import {transitionPublish, executePublish, planPublish} from '../services/publish/publishWorkflowService.ts';
+import {transitionPublish, executePublish, planPublish, runPublishBatch} from '../services/publish/publishWorkflowService.ts';
+import {createChaojimeijieClient} from '../services/publish/chaojimeijie/client.ts';
 import {createPendingCheck, executeCheck} from '../services/visibilityChecker.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
@@ -752,6 +757,56 @@ export function registerIpcHandlers() {
     );
   });
 
+  // #154/T1：单 IPC 批量分发（对齐 pipeline:run）。
+  // service 层 runPublishBatch 承载核心逻辑：事务 plan + per-record execute +
+  // 结构化结果返回。handler 是薄壳，只做 Zod 校验 + 透传。
+  createHandler('publish:run', async (params) => {
+    const validated = PublishRunSchema.parse(params);
+    return runPublishBatch(
+      {
+        artifactId: validated.artifactId,
+        projectId: validated.projectId,
+        resources: validated.resources.map((r) => ({
+          resourceId: r.resourceId,
+          name: r.name,
+          channelType: r.channelType,
+          price: r.price,
+        })),
+      },
+      db,
+    );
+  });
+
+  // 超级媒介：列出可选媒体资源（广场「超级媒介」分区下半区数据源）。
+  // 凭据缺失/网络失败时兜底返回空结果，不抛错给前端——前端据空态文案提示。
+  createHandler('chaojimeijie:listResources', async (opts) => {
+    const validated = ChaojimeijieListResourcesSchema.parse(opts ?? {});
+    try {
+      const client = createChaojimeijieClient();
+      const data = await client.listResources({
+        page: validated?.page,
+        size: validated?.size,
+      });
+      return {
+        total: data.total,
+        items: data.items.map((r) => ({
+          id: r.id,
+          name: r.name,
+          price: r.price,
+          channelType: r.channelType ?? null,
+          publishedRate: r.publishedRate ?? null,
+          newsSource: r.newsSource ?? null,
+          recordSituation: r.recordSituation ?? null,
+          status: r.status,
+        })),
+      };
+    } catch {
+      // 配置缺失（CHAOJIMEIJIE_APPID/SECRET 未设）或远程 API 异常：返回空，
+      // 让前端展示 agentPlazaChannelsUnavailable 空态，不阻塞广场渲染。
+      return {total: 0, items: []};
+    }
+  });
+
   // 可见性
   createHandler('visibility:check', (params) => {
     // #125/T5-impl: 修零调用者 bug——原 handler 只插 4 列占位行（mentioned/cited/
@@ -976,6 +1031,12 @@ export function registerIpcHandlers() {
       adoptedSources: validated.adoptedSources as SourceRecommendation[] | undefined,
       taskId: validated.taskId,
     });
+  });
+
+  // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
+  createHandler('geoflow:stageStatus', (params) => {
+    const validated = GeoflowStageStatusSchema.parse(params);
+    return getStageStatuses(validated.projectId);
   });
 
   // 窗口

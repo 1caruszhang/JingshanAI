@@ -394,3 +394,118 @@ export async function executePublish(
   kickVisibility(input.publishRecordId, input.publishedUrl, undefined, db);
   return {status: 'published'};
 }
+
+/**
+ * 批量分发入口（#154/T1，对齐 pipeline:run 哲学）。
+ *
+ * 单 IPC 一次调用把一篇已审核通过的文章分发到多个超级媒介资源。流程：
+ *   1. **事务 plan**：`db.transaction` 里对每个 resource 调 planPublish 建 pending
+ *      publish_records（channel_type='chaojimeijie'）。任一 INSERT 失败回滚，
+ *      不留半截 pending 记录。
+ *   2. **per-record execute（事务外）**：逐条调 `executePublish`（executePublish 内部
+ *      按 channel_type 分流——chaojimeijie 走 publisher，由 publisher 负责 pending →
+ *      publishing 的状态转换 + OSS 上传 + createOrder）。per-record try/catch——某条
+ *      失败不影响其他条，失败标 failed + 记原因。
+ *
+ * **不显式 approve（关键约定）**：chaojimeijie 的 publisher 内部做 pending → publishing
+ * 转换（见 chaojimeijiePublisher.ts transitionPublish 调用），若此处再显式
+ * transitionPublish(publishing) 会触发 publishing → publishing 的非法转换。与
+ * publishAgent 的 plan → HITL → executePublish 路径对齐：executePublish 在 pending 态
+ * record 上直接调用。若后续接入 legacy 渠道（无 publisher），executePublish 自身要求
+ * 入参 publishedUrl，且期望 record 已 publishing——本 batch 当前仅服务 chaojimeijie，
+ * legacy 渠道仍走原有的 publish:approve + publish:execute 两步路径。
+ *
+ *   3. **返回结构化结果**：`{results: Array<{recordId, status, reason?}>}`，
+ *      前端直接渲染时间轴。
+ *
+ * @param input.artifactId 待发布的文章 artifact ID
+ * @param input.projectId 项目 ID
+ * @param input.resources 用户在 UI 选中的媒体列表（每个带 resourceId/name/channelType/price）
+ * @param db 测试注入 seam
+ * @returns 每条 record 的最终状态（成功到 publishing 等轮询转 published，失败带 reason）
+ */
+export async function runPublishBatch(
+  input: {
+    artifactId: number;
+    projectId: number;
+    resources: Array<{
+      resourceId: number;
+      name: string;
+      channelType: string;
+      price?: number;
+    }>;
+  },
+  db: ReturnType<typeof getDb> = getDb(),
+): Promise<{
+  results: Array<{recordId: number; status: PublishStatus; reason?: string}>;
+}> {
+  // step 1：事务 plan——任一 INSERT 失败回滚，不留半截 pending 记录
+  const recordIds = db.transaction(() => {
+    return planPublish(
+      input.artifactId,
+      input.projectId,
+      input.resources.map((r) => ({
+        name: r.name,
+        platform: 'chaojimeijie',
+        channelType: r.channelType,
+      })),
+      db,
+    );
+  })();
+
+  // step 2 + 3：逐条 execute（事务外，per-record try/catch）
+  // 不显式 approve——chaojimeijie publisher 内部做 pending → publishing。
+  const results: Array<{recordId: number; status: PublishStatus; reason?: string}> = [];
+  for (const recordId of recordIds) {
+    try {
+      await executePublish({publishRecordId: recordId}, db);
+      results.push({recordId, status: 'publishing'});
+    } catch (err) {
+      // 某条失败不影响其他条：标 failed + 记原因（reason 仅在 results 里返回，
+      // 不落库——publish_records 无对应文本列，对齐 markPublishFailed 注释）。
+      // 注意 publisher 内部失败已自己 markPublishFailed，这里 safeTransitionPublish
+      // 是幂等兜底（failed → failed safeTransitionPublish 吞错）。
+      const reason = err instanceof Error ? err.message : String(err);
+      safeTransitionPublish(recordId, 'failed', {trigger: 'publish_error'}, db);
+      results.push({recordId, status: 'failed', reason});
+    }
+  }
+
+  return {results};
+}
+
+/**
+ * 按项目维度聚合 publish_records 状态计数。
+ *
+ * getCurrentPublishStatus 是单 record 查询；GEOFlow 阶段状态聚合需要项目级总览，
+ * 判定 ⑦ 发布阶段完成度（已发布数、是否有 publishing 中）。返回 5 态计数 map。
+ *
+ * ⑦ 目前是骨架阶段，但 publish_records 表已存在并有历史数据，本方法为后续
+ * Phase 10 落地与当前 Stepper 展示提供数据源。
+ */
+export function countPublishByStatus(
+  projectId: number,
+): Record<PublishStatus, number> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT status, COUNT(*) AS cnt
+       FROM publish_records
+       WHERE project_id = ?
+       GROUP BY status`,
+    )
+    .all(projectId) as Array<{status: string; cnt: number}>;
+  const result: Record<PublishStatus, number> = {
+    pending: 0,
+    publishing: 0,
+    published: 0,
+    failed: 0,
+    rejected: 0,
+  };
+  for (const row of rows) {
+    if (row.status in result) {
+      (result as Record<string, number>)[row.status] = row.cnt;
+    }
+  }
+  return result;
+}

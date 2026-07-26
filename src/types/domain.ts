@@ -7,6 +7,7 @@ export type View =
   | 'dashboard'
   | 'contentProduction'
   | 'agentPlaza'
+  | 'distributionPlaza'
   | 'comingSoon'
   | 'aiAgent'
   | 'kbIngest'
@@ -507,6 +508,28 @@ export interface PublishRecord {
   order_sn?: string | null;
   resource_id?: number | null;
   preview_url?: string | null;
+}
+
+// 渠道发布聚合统计（广场「超级媒介」分区上半区数据源）
+// 由 publish_records 按 (channel_name, channel_type) 聚合得到，反映"历史已用渠道"。
+export interface ChannelStat {
+  channel_name: string;
+  channel_type?: string | null;
+  publish_count: number;
+  last_published_at: string | null;
+}
+
+// 超级媒介可选媒体资源（广场「超级媒介」分区下半区数据源）
+// 字段从后端 MediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
+export interface ChaojimeijieResource {
+  id: number;
+  name: string;
+  price: number;
+  channelType: number | null;
+  publishedRate: number | null;
+  newsSource: number | null;
+  recordSituation: number | null;
+  status: number;
 }
 
 // 可见性检测
@@ -1076,3 +1099,41 @@ export type { ProfileFactInput } from '../../electron/services/facts/buildProfil
 // Re-export AssistantStreamEvent for use in Renderer
 // Renderer code must never import directly from electron/services/* — use this re-export.
 export type { AssistantStreamEvent } from '../../electron/services/assistant/types';
+
+// ──────────────────────────────────────────────────────────────────────────
+// GEOFlow Pipeline 阶段状态
+//
+// 端到端 7 阶段聚合状态，用于内容生产工作台顶部的 GeoFlowStepper 展示真实
+// pipeline 进度。后端 `geoflow:stageStatus` IPC 返回此类型数组。
+// ──────────────────────────────────────────────────────────────────────────
+
+/** GEOFlow 端到端 7 阶段的稳定 key（与 ProductionStage 一一对应但语义独立）。 */
+export type GeoFlowStageKey =
+  | 'brand' // ① 企业资料 / 品牌配置
+  | 'facts' // ② 事实抽取与确认
+  | 'question' // ③ 问题池
+  | 'source' // ④ 信源发现
+  | 'article' // ⑤ 文章生成
+  | 'review' // ⑥ Claim/GEO 审核
+  | 'publish'; // ⑦ 发布 / 可见性（骨架）
+
+/** 单个阶段的聚合状态。 */
+export interface GeoFlowStageStatus {
+  stage: GeoFlowStageKey;
+  /**
+   * 阶段当前状态：
+   * - done：已完成（有产物且无活跃任务）
+   * - active：有运行中任务 / 用户当前所在阶段
+   * - blocked：有失败/拒绝（如 failed 文章、rejected 审核）
+   * - upcoming：尚无产物
+   */
+  status: 'done' | 'active' | 'blocked' | 'upcoming';
+  /** 已完成计数（confirmed facts 数、已发布数等），null 表示该阶段无计数语义。 */
+  doneCount: number | null;
+  /** 总计数（候选总数），null 表示无计数语义。 */
+  totalCount: number | null;
+  /** 是否有运行中任务（generating 文章 / publishing 发布）。 */
+  hasRunning: boolean;
+  /** 人类可读的最新动作（来自 agent_tasks.last_action），可选。 */
+  lastAction?: string;
+}
