@@ -11,7 +11,7 @@
  * 运行：
  *   E2E_MOCK_PUBLISHER=1 npx playwright test --project=electron publish-mock-integration
  *
- * 前置：.env 有 DEEPSEEK_*/ARK_* LLM key（CEO 路由要用）。无超级媒介/OSS 凭据也行
+ * 前置：.env 有 DEEPSEEK / ARK LLM key（CEO 路由要用）。无超级媒介/OSS 凭据也行
  * （mock 不触外部）。若无 LLM key，CEO 无法路由 publish-agent，测试会超时。
  */
 import {test, expect} from './fixtures';

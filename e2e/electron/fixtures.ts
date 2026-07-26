@@ -373,14 +373,14 @@ db.pragma('foreign_keys = ON');
 // 029 is genuinely idempotent now — runMigrations strips redundant ALTER ADD
 // COLUMN via pragma_table_info (see electron/db/migrations.ts). This seed-side
 // loop applies migrations itself, so it must mirror the guard inline: the JS
-// twin guardAlterAddColumn below drops any `ALTER TABLE <t> ADD COLUMN <c>`
+// twin guardAlterAddColumn below drops any \`ALTER TABLE <t> ADD COLUMN <c>\`
 // whose <c> already exists, exactly like guardAlterAddColumnSql.
 function guardAlterAddColumn(db, sql) {
   const kept = [];
   for (const raw of sql.split(';')) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    // Strip leading `--` comment lines, then test for ALTER TABLE ADD COLUMN.
+    // Strip leading \`--\` comment lines, then test for ALTER TABLE ADD COLUMN.
     const stripped = trimmed.split('\\n').map(l => l.trimStart()).filter(l => !l.startsWith('--')).join('\\n').trim();
     const m = stripped.match(/^ALTER\\s+TABLE\\s+(\\w+)\\s+ADD\\s+(?:COLUMN\\s+)?(\\w+)/i);
     if (m) {

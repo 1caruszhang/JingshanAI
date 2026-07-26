@@ -10,7 +10,7 @@
  * 成本：真实订单 price（受 AUTO_PUBLISH_MAX_PRICE 上限约束，默认 ≤¥40）。
  * 时长：取决于超级媒介发稿速度（小时级），测试 timeout 设 30 分钟。
  *
- * 前置：.env 全套凭据（CHAOJIMEIJIE_* + ALI_OSS_* + DEEPSEEK_*/ARK_*）。
+ * 前置：.env 全套凭据（CHAOJIMEIJIE / ALI_OSS / DEEPSEEK / ARK）。
  * 强烈建议先跑 Layer 2/3 确认签名/浏览都通过，再跑本测试（否则会花冤枉钱）。
  *
  * 注意：本测试会创建真实付费订单，无法自动退款。运行前务必确认。
