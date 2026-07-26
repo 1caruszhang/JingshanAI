@@ -130,13 +130,14 @@ describe('uploadArticle — OSS v1 签名头', () => {
     });
     await host.uploadArticle({artifactId: 42, title: 'T', contentMarkdown: '# T\n\nbody'});
     const headers = calls[0].init.headers ?? {};
+    // x-oss-object-acl 头应存在（确保对象公网可读）
+    assert.equal(headers['x-oss-object-acl'], 'public-read');
     const auth = headers['Authorization'];
     // 格式 "OSS <keyId>:<sig>" — sig 在第一个冒号之后（sig 本身不含冒号，base64）
     const sigPart = auth.slice(auth.indexOf(':') + 1);
 
-    // 独立复算：StringToSign 用相同的 Date / Content-Type / key
-    // body 内容不影响签名（Content-MD5 留空，简化 MVP）
-    const expectedSts = `PUT\n\n\ntext/html; charset=utf-8\n${headers['Date']}\n/js-geo-agent/articles/42-abc.html`;
+    // 独立复算：StringToSign 含 CanonicalizedOSSHeaders（x-oss-object-acl:public-read\n）
+    const expectedSts = `PUT\n\n\ntext/html; charset=utf-8\n${headers['Date']}\nx-oss-object-acl:public-read\n/js-geo-agent/articles/42-abc.html`;
     // node:crypto 独立计算
     const {createHmac} = await import('node:crypto');
     const expected = createHmac('sha1', 'test-secret').update(expectedSts).digest('base64');

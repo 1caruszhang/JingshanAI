@@ -126,8 +126,9 @@ describe('createOrder — POST /media/order', () => {
     const body = JSON.parse(calls[0].init.body ?? '{}');
     assert.equal(body.sn, 'agent-order-001');
     assert.equal(body.resource_id, 101);
-    assert.equal(body.title, '测试标题');
-    assert.equal(body.content, 'https://oss.example.com/a.html');
+    // title/content 按 doc 要求 urlencode（doc §创建新闻媒体订单："需要urlencode处理"）
+    assert.equal(body.title, encodeURIComponent('测试标题'));
+    assert.equal(body.content, encodeURIComponent('https://oss.example.com/a.html'));
     assert.equal(body.appid, 'test-appid');
     assert.equal(body.algorithm, 'sha256');
     assert.ok(body.timestamp, 'timestamp 应存在');

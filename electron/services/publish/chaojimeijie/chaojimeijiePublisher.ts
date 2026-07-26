@@ -155,32 +155,34 @@ export function createChaojimeijiePublisher(deps: ChaojimeijiePublisherDeps = {}
           throw new Error(`无可用资源（硬筛后空集，maxPrice=${maxPrice}）`);
         }
 
-        // 4. 创建订单
+        // 4. 先转状态 pending → publishing + 写 order_sn/resource_id/preview_url，
+        //    再调 createOrder。顺序保证：若 createOrder 失败，record 已在 publishing，
+        //    catch 走 markPublishFailed（publishing → failed 合法），不会有"外部订单已建
+        //    但本地仍 pending"的孤儿订单（createOrder 是付费的不可逆操作，必须后置）。
+        //    若状态转换失败（并发改 record），直接抛错，不建订单。
+        //    orderSn 在建订单前生成（sn 是 caller 侧唯一 id），写入 DB 后再传给 createOrder。
         const orderSn = makeOrderSn(publishRecordId, randomUUID());
+        transitionPublish(
+          publishRecordId,
+          'publishing',
+          {trigger: 'chaojimeijie_order_creating'},
+          db,
+        );
+        // 裸 UPDATE 写 chaojimeijie 三列（合法的非状态机写入，对齐 planPublish 先例——
+        // 状态写点走状态机，附加列写点走裸 SQL）。
+        db.prepare(
+          `UPDATE publish_records
+             SET order_sn = ?, resource_id = ?, preview_url = ?
+           WHERE id = ?`,
+        ).run(orderSn, selected.id, previewUrl, publishRecordId);
+
+        // 5. 创建订单（付费，不可逆）——状态已落 publishing + order_sn 已落库
         const {partnerSn} = await client.createOrder({
           sn: orderSn,
           resourceId: selected.id,
           title,
           content: previewUrl,
         });
-
-        // 5. transitionPublish(publishing) 转状态 + 裸 UPDATE 写 chaojimeijie 三列。
-        //    chaojimeijie 不走单独 approve 步骤：executePublish 直接从 pending 调 publisher。
-        //    裸 UPDATE 写 order_sn/resource_id/preview_url 是合法的非状态机写入
-        //    （对齐 publishWorkflowService.ts header 关于 planPublish 的先例——状态写点走
-        //    状态机，附加列写点走裸 SQL）。step 7 可考虑把这些字段并入 transitionPublish。
-        transitionPublish(
-          publishRecordId,
-          'publishing',
-          {trigger: 'chaojimeijie_order_created'},
-          db,
-        );
-        // 关键不变量：order_sn / resource_id / preview_url 必须落库（轮询依赖 order_sn）。
-        db.prepare(
-          `UPDATE publish_records
-             SET order_sn = ?, resource_id = ?, preview_url = ?
-           WHERE id = ?`,
-        ).run(orderSn, selected.id, previewUrl, publishRecordId);
 
         return {partnerSn, orderSn, previewUrl, resourceId: selected.id};
       } catch (err) {

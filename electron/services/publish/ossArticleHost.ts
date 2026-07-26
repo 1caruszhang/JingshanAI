@@ -203,16 +203,25 @@ function toRfc2822Date(epochMs: number): string {
   return d.toUTCString(); // Node toUTCString 输出 RFC 2822 (GMT)
 }
 
-/** OSS v1 签名：返回 Authorization 头值。 */
+/**
+ * OSS v1 签名：返回 Authorization 头值。
+ *
+ * @param canonicalizedOssHeaders 已按字典序排好的 `x-oss-*:value\n` 串（含尾 \n）；
+ *        无 x-oss- 头时传空串。
+ */
 function signOssV1(
   method: string,
   contentType: string,
   date: string,
+  canonicalizedOssHeaders: string,
   canonicalizedResource: string,
   config: OssConfig,
 ): string {
-  // Content-MD5 留空（MVP 简化）；无 CanonicalizedOSSHeaders
-  const stringToSign = `${method}\n\n\n${contentType}\n${date}\n${canonicalizedResource}`;
+  // Content-MD5 留空（MVP 简化）。
+  // StringToSign = method\n + Content-MD5\n + Content-Type\n + Date\n +
+  //                CanonicalizedOSSHeaders + CanonicalizedResource
+  // CanonicalizedOSSHeaders 为空时，Date\n 后直接接 CanonicalizedResource。
+  const stringToSign = `${method}\n\n\n${contentType}\n${date}\n${canonicalizedOssHeaders}${canonicalizedResource}`;
   const sig = createHmac('sha1', config.accessKeySecret).update(stringToSign).digest('base64');
   return `OSS ${config.accessKeyId}:${sig}`;
 }
@@ -242,7 +251,18 @@ export function createOssArticleHost(opts: CreateOssHostOpts = {}) {
       const contentType = 'text/html; charset=utf-8';
       const date = toRfc2822Date(now());
       const canonicalizedResource = `/${config.bucket}/${key}`;
-      const authorization = signOssV1('PUT', contentType, date, canonicalizedResource, config);
+      // x-oss-object-acl:public-read——让对象本身公网可读（content 字段供编辑预览）。
+      // bucket ACL 可能是私有，但单对象 ACL 覆盖 bucket 默认，确保 URL 可匿名 GET。
+      // CanonicalizedOSSHeaders 必须按字典序、`key:value\n` 格式参与签名。
+      const canonicalizedOssHeaders = 'x-oss-object-acl:public-read\n';
+      const authorization = signOssV1(
+        'PUT',
+        contentType,
+        date,
+        canonicalizedOssHeaders,
+        canonicalizedResource,
+        config,
+      );
 
       const host = `${config.bucket}.${config.region}.aliyuncs.com`;
       const url = `https://${host}/${key}`;
@@ -253,6 +273,7 @@ export function createOssArticleHost(opts: CreateOssHostOpts = {}) {
           Authorization: authorization,
           'Content-Type': contentType,
           Date: date,
+          'x-oss-object-acl': 'public-read',
         },
         body: html,
       });

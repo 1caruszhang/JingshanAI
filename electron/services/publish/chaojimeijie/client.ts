@@ -149,19 +149,21 @@ function signParams(
 
 /** 把 params 对象编码为 query string（值统一转字符串）。 */
 function toQuery(params: SignParams): string {
-  const sp = new URLSearchParams();
+  // 对齐 PHP http_build_query 对列表参数的编码：sn[]=a&sn[]=b（无序 list 语义）。
+  // flatten() 把 list 视为 sort + 裸值拼接，与 sn[]=a&sn[]=b 解析出的 PHP 数组在签名
+  // 语义上一致（都是无序值集合，sort 后参与签名）。
+  const parts: string[] = [];
   for (const [k, v] of Object.entries(params)) {
     if (Array.isArray(v)) {
-      // 列表参数：URLSearchParams 不支持多值直接编码为 list；
-      // 超级媒介 query 接口（如 sn）期望 list 形式。这里用 JSON 串传输，
-      // 服务器侧 PHP $_GET 会收到原始字符串——实际生产前需与供应商确认 list 编码。
-      // 当前 MVP：list 字段仅 queryOrders 用到，单元素时直接传该元素避免歧义。
-      sp.append(k, v.length === 1 ? String(v[0]) : JSON.stringify(v));
+      const sorted = [...v].sort();
+      for (const item of sorted) {
+        parts.push(`${encodeURIComponent(k + '[]')}=${encodeURIComponent(String(item))}`);
+      }
     } else {
-      sp.append(k, String(v));
+      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
     }
   }
-  return sp.toString();
+  return parts.join('&');
 }
 
 export function createChaojimeijieClient(opts: CreateClientOpts = {}) {
@@ -217,15 +219,17 @@ export function createChaojimeijieClient(opts: CreateClientOpts = {}) {
 
     /** POST /media/order：创建新闻媒体订单。 */
     async createOrder(input: CreateOrderInput): Promise<CreateOrderResult> {
+      // doc §创建新闻媒体订单：title/content/remark/owner "需要urlencode处理"。
+      // 对齐 PHP 后端预期——签名与 JSON body 都传 urlencode 后的值。
       const params: SignParams = {
         sn: input.sn,
         resource_id: input.resourceId,
-        title: input.title,
-        content: input.content,
+        title: encodeURIComponent(input.title),
+        content: encodeURIComponent(input.content),
       };
       if (input.publishLimited !== undefined) params.publish_limited = input.publishLimited;
-      if (input.remark !== undefined) params.remark = input.remark;
-      if (input.owner !== undefined) params.owner = input.owner;
+      if (input.remark !== undefined) params.remark = encodeURIComponent(input.remark);
+      if (input.owner !== undefined) params.owner = encodeURIComponent(input.owner);
       const data = await post<{partner_sn: string}>('/media/order', params);
       return {partnerSn: data.partner_sn};
     },

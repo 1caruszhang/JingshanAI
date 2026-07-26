@@ -78,15 +78,18 @@ interface PublishPlanInput {
 }
 
 /**
- * publish:execute 入参（#125/T5-impl）。
+ * publish:execute 入参（#125/T5-impl + T7/#130 channel_type 分流）。
  *
- * approve 之后的新一步：UI 填占位 URL（本地预览）或真实 URL（远端推送回执），
- * service 内 transitionPublish('published') 写 4 列 + fire-and-forget 触发
- * runVisibilityCheck。真实外部推送留 `// TODO(T7): external push` seam。
+ * approve 之后的新一步。按 channel_type 分流：
+ *   - chaojimeijie：委托 publisher（OSS 预览 + 建订单 + pending→publishing），publishedUrl 可省
+ *   - legacy（doubao/website 等）：UI 填占位 URL 或真实回执，publishedUrl 必填
+ *
+ * T7 已接通真实外部推送（超级媒介 publisher via publisherRegistry）。
  */
 interface PublishExecuteInput {
   publishRecordId: number;
-  publishedUrl: string;
+  /** legacy 渠道必填；chaojimeijie 渠道由 publisher 产 URL，可省。 */
+  publishedUrl?: string;
   externalId?: string;
   actualPrice?: number;
 }
