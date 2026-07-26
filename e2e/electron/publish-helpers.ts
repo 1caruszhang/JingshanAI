@@ -43,10 +43,13 @@ export async function seedArticleArtifact(
     [projectId, `发布测试占位 task: ${title}`],
   );
   const taskId = taskResult.lastInsertRowid;
-  // 再建 agent_artifacts（artifact_type=article, status=draft, review_status=approved）
+  // 再建 agent_artifacts（artifact_type=article, status=approved——满足 publish.plan
+  // 路由的 has_approved_draft 前置条件：allowedActionPolicy 查 status='approved'，
+  // 不是 review_status。review_status=approved 表示审核通过，status=approved 表示
+  // 文章已定稿可发布。E2E 直接 seed 到可发布态，跳过审核流程。）
   const artResult = await execDb(
     `INSERT INTO agent_artifacts (task_id, project_id, artifact_type, title, content, status, review_status, created_at, updated_at)
-     VALUES (?, ?, 'article', ?, ?, 'draft', 'approved', datetime('now'), datetime('now'))`,
+     VALUES (?, ?, 'article', ?, ?, 'approved', 'approved', datetime('now'), datetime('now'))`,
     [
       taskId,
       projectId,

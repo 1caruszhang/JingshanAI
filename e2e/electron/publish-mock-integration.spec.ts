@@ -101,7 +101,16 @@ test.describe('T7 publish — mock 全链路（#130）', () => {
     const {artifactId, title} = await seedArticleArtifact(execDb, projectId);
 
     // 2. 聊天框触发发布意图 → CEO 路由 publish-agent → publish_plan interrupt
-    await openChatAndSend(page, `把刚生成的文章（${title}）发布到超级媒介`, projectId, queryDb);
+    //    用 intent_router Tier-1 关键词「准备发布」（skillRoutes.ts publish.plan
+    //    keywords 之一），避免依赖 Tier-2 LLM 语义匹配（DeepSeek 偶发空响应）。
+    //    显式带 artifactId + channelType=chaojimeijie，让 CEO 透传给 publish-agent
+    //    的 publish_plan 工具调用（publish_plan schema 要 artifactId + channels）。
+    await openChatAndSend(
+      page,
+      `准备发布：把文章 artifact_id=${artifactId}（${title}）发布到超级媒介渠道（channelType=chaojimeijie, platform=chaojimeijie）`,
+      projectId,
+      queryDb,
+    );
 
     // 3. 等 InterruptApprovalCard 出现 → 点"批准"
     //    publish_plan 有 interruptOn:{publish_plan:true}（HITL），批准后执行
@@ -138,9 +147,10 @@ test.describe('T7 publish — mock 全链路（#130）', () => {
 
     // 触发一个非 chaojimeijie 渠道的发布（website）。CEO 路由 publish-agent，
     // channelType=website 不命中 publisherRegistry → 走 legacy 路径。
+    // 用「准备发布」关键词命中 intent_router Tier-1，显式带 artifactId。
     await openChatAndSend(
       page,
-      `把文章（${title}）发布到网站（website 渠道，URL=http://example.com）`,
+      `准备发布：把文章 artifact_id=${artifactId}（${title}）发布到网站渠道（channelType=website, platform=website, URL=http://example.com）`,
       projectId,
       queryDb,
     );
