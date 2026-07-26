@@ -6,6 +6,7 @@ import {registerIpcHandlers, setMainWindow, scanPendingInterrupts} from './ipc/h
 import {loadAllSkills} from './services/agent/skillRegistry.ts';
 import {getDb} from './db/connection.ts';
 import {startReaperScheduler} from './services/agent/reaperScheduler.ts';
+import {startChaojimeijiePollerScheduler} from './services/publish/chaojimeijie/chaojimeijiePoller.ts';
 
 declare const __dirname: string;
 
@@ -61,6 +62,8 @@ function createWindow() {
 
 // #124/T4: reaper scheduler handle——app 退出时清 interval 避免 phantom。
 let stopReaper: (() => void) | null = null;
+// T7/#130: chaojimeijie 订单轮询 scheduler handle——同理退出时清 interval。
+let stopChaojimeijiePoller: (() => void) | null = null;
 
 app.whenReady().then(() => {
   // Validate all Skill definitions at startup — throws if any SKILL.md is malformed
@@ -82,6 +85,11 @@ app.whenReady().then(() => {
   // 与 scanPendingInterrupts 正交：scanPendingInterrupts 只发 event 不 recovery，
   // reaper 负责 stuck task 回收（按 origin 分流）。
   stopReaper = startReaperScheduler();
+
+  // T7/#130: chaojimeijie 订单轮询——每 5 分钟扫 status='publishing' 的 chaojimeijie
+  // 记录，批量查 /media/order/query，命中 status=4 转 published + 触发 visibility。
+  // 与 reaper 正交：reaper 扫 agent_tasks，本 scheduler 扫 publish_records。
+  stopChaojimeijiePoller = startChaojimeijiePollerScheduler();
 });
 
 app.on('before-quit', (e) => {
@@ -89,6 +97,11 @@ app.on('before-quit', (e) => {
   if (stopReaper) {
     stopReaper();
     stopReaper = null;
+  }
+  // T7/#130: 清 chaojimeijie poller interval
+  if (stopChaojimeijiePoller) {
+    stopChaojimeijiePoller();
+    stopChaojimeijiePoller = null;
   }
 });
 
