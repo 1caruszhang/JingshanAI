@@ -234,13 +234,16 @@ describe('transitionArticle — draft:review (manual_review / human)', () => {
     assert.equal(result.reviewStatus, 'approved');
     const reviews = (db as unknown as {reviews: Array<{args: unknown[]}>}).reviews;
     assert.equal(reviews.length, 1);
-    // article_reviews INSERT 参数顺序：artifact_id, project_id, review_type, reviewer, passed, review_json, created_at
+    // article_reviews INSERT 参数顺序：artifact_id, project_id, review_type, reviewer,
+    //   passed, score, review_json, risk_warnings_json, created_at
     assert.equal(reviews[0].args[3], 'human'); // reviewer
     assert.equal(reviews[0].args[4], 1); // passed
-    const reviewJson = JSON.parse(reviews[0].args[5] as string) as Record<string, unknown>;
+    assert.equal(reviews[0].args[5], null); // score（手动审核不填）
+    const reviewJson = JSON.parse(reviews[0].args[6] as string) as Record<string, unknown>;
     assert.equal(reviewJson.note, '内容准确，可以发布');
     assert.equal(reviewJson.trigger, 'manual_review');
     assert.equal(reviewJson.toReviewStatus, 'approved');
+    assert.equal(reviews[0].args[7], null); // risk_warnings_json（手动审核不填）
   });
 
   it('approved=false → review_status=rejected（终态）+ reviewer=human', () => {
@@ -260,9 +263,11 @@ describe('transitionArticle — draft:review (manual_review / human)', () => {
     // 手动 draft:review 不设 passed，故 passed 列记 1——这是实现既定语义，手动拒绝
     // 的判定已由 review_status='rejected' 本身表达，passed 列服务于自动审核的统计。
     assert.equal(reviews[0].args[4], 1); // passed
-    const reviewJson = JSON.parse(reviews[0].args[5] as string) as Record<string, unknown>;
+    assert.equal(reviews[0].args[5], null); // score（手动审核不填）
+    const reviewJson = JSON.parse(reviews[0].args[6] as string) as Record<string, unknown>;
     assert.equal(reviewJson.note, '事实存疑，驳回');
     assert.equal(reviewJson.toReviewStatus, 'rejected');
+    assert.equal(reviews[0].args[7], null); // risk_warnings_json（手动审核不填）
   });
 
   it('rejected 是终态：rejected → pending 非法（无打回边）', () => {

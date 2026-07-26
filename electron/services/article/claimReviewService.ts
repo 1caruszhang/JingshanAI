@@ -5,10 +5,9 @@ import {
   getArtifactById,
   getArticleMetaByArtifactId,
   getClaimsWithSources,
-  createReview,
   updateClaimReviewStatus,
-  updateArticleStatus,
 } from './articleRepository.ts';
+import {transitionArticle} from './articleWorkflowService.ts';
 
 const SYSTEM_PROMPT = `你是一名事实核查助手。你的任务是对比文章 Claim 与提供的企业事实、参考资料，判断每个 Claim 是否有充分证据支持。
 
@@ -33,7 +32,8 @@ const OutputSchema = z.object({
 });
 
 export interface ClaimReviewResult {
-  reviewId: number;
+  /** 审计行 ID。走 transitionArticle 后不再直接返回（undefined 时省略）。 */
+  reviewId?: number;
   passed: boolean;
   score: number;
   unsupportedClaimIds: number[];
@@ -54,18 +54,21 @@ export async function reviewClaims(
   const claims = getClaimsWithSources(artifactId);
 
   if (claims.length === 0) {
-    const review = createReview({
+    // 走状态机：passed=false → claim_rejected（applyPassedFlag 自动改写）。
+    // transitionArticle 在事务内写 review_status + article_reviews 审计行。
+    transitionArticle(
       artifactId,
-      projectId: artifact.project_id,
-      reviewType: 'claim',
-      reviewer: 'deepseek',
-      passed: false,
-      score: 0,
-      reviewJson: {message: '没有抽取到 Claim'},
-      riskWarnings: ['文章没有可审查的 Claim'],
-    });
+      {reviewStatus: 'claim_reviewed'},
+      {
+        trigger: 'claim_review',
+        reviewer: 'deepseek',
+        passed: false,
+        score: 0,
+        reviewJson: {message: '没有抽取到 Claim'},
+        riskWarnings: ['文章没有可审查的 Claim'],
+      },
+    );
     return {
-      reviewId: review.id,
       passed: false,
       score: 0,
       unsupportedClaimIds: [],
@@ -144,21 +147,23 @@ ${claimsText}
     );
   }
 
-  updateArticleStatus(artifactId, 'claim_reviewed');
-
-  const review = createReview({
+  // 走状态机 transitionArticle：passed=false 时 applyPassedFlag 自动改写为
+  // claim_rejected。事务内 UPDATE review_status + 同步 meta.status + INSERT
+  // article_reviews 审计行（含 score/riskWarnings）。
+  transitionArticle(
     artifactId,
-    projectId: artifact.project_id,
-    reviewType: 'claim',
-    reviewer: 'deepseek',
-    passed: validated.passed,
-    score: validated.score,
-    reviewJson: validated,
-    riskWarnings: validated.riskWarnings,
-  });
+    {reviewStatus: 'claim_reviewed'},
+    {
+      trigger: 'claim_review',
+      reviewer: 'deepseek',
+      passed: validated.passed,
+      score: validated.score,
+      reviewJson: validated,
+      riskWarnings: validated.riskWarnings,
+    },
+  );
 
   return {
-    reviewId: review.id,
     passed: validated.passed,
     score: validated.score,
     unsupportedClaimIds: validated.unsupportedClaimIds,

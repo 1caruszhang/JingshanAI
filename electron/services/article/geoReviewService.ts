@@ -4,9 +4,8 @@ import {
   getArtifactById,
   getArticleMetaByArtifactId,
   getReviewsByArtifactId,
-  createReview,
-  updateArticleStatus,
 } from './articleRepository.ts';
+import {transitionArticle} from './articleWorkflowService.ts';
 
 const SYSTEM_PROMPT = `你是一名 GEO（生成式引擎优化）内容审核助手。请从以下维度评估一篇文章是否适合被生成式引擎引用和摘要：
 
@@ -34,7 +33,8 @@ const OutputSchema = z.object({
 });
 
 export interface GeoReviewResult {
-  reviewId: number;
+  /** 审计行 ID。走 transitionArticle 后不再直接返回（undefined 时省略）。 */
+  reviewId?: number;
   passed: boolean;
   score: number;
   suggestions: string[];
@@ -91,21 +91,23 @@ ${artifact.content ?? ''}
   }
   const validated = OutputSchema.parse(parsed);
 
-  updateArticleStatus(artifactId, 'geo_reviewed');
-
-  const review = createReview({
+  // 走状态机 transitionArticle：passed=false 时 applyPassedFlag 自动改写为
+  // geo_rejected。事务内 UPDATE review_status + 同步 meta.status + INSERT
+  // article_reviews 审计行（含 score/riskWarnings）。
+  transitionArticle(
     artifactId,
-    projectId: artifact.project_id,
-    reviewType: 'geo',
-    reviewer: 'doubao',
-    passed: validated.passed,
-    score: validated.score,
-    reviewJson: validated,
-    riskWarnings: validated.riskWarnings,
-  });
+    {reviewStatus: 'geo_reviewed'},
+    {
+      trigger: 'geo_review',
+      reviewer: 'doubao',
+      passed: validated.passed,
+      score: validated.score,
+      reviewJson: validated,
+      riskWarnings: validated.riskWarnings,
+    },
+  );
 
   return {
-    reviewId: review.id,
     passed: validated.passed,
     score: validated.score,
     suggestions: validated.suggestions,
