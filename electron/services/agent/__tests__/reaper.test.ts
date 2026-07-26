@@ -125,12 +125,13 @@ function makeDb(opts: {
         all: (...args: unknown[]) => {
           // scanStuckTasks 的查询
           if (/FROM agent_tasks t\s+WHERE t\.status IN/.test(sql)) {
-            // args 头 4 个是 ACTIVE_TASK_STATUSES，第 5 个是 heartbeat cutoff，第 6 个是 updated_at cutoff
-            const hbCutoff = args[4] as string;
-            const updCutoff = args[5] as string;
+            // #124/T4 code-review 修复后：ACTIVE_TASK_STATUSES 只剩 3 个（删了 waiting_user_input）
+            // args 头 3 个是 ACTIVE_TASK_STATUSES，第 4 个是 heartbeat cutoff，第 5 个是 updated_at cutoff
+            const hbCutoff = args[3] as string;
+            const updCutoff = args[4] as string;
             return tasks
               .filter((t) => {
-                const activeStatuses = ['running', 'waiting_user_input', 'paused', 'retrying'];
+                const activeStatuses = ['running', 'paused', 'retrying'];
                 if (!activeStatuses.includes(t.status)) return false;
                 if (t.last_heartbeat_at !== null) {
                   return t.last_heartbeat_at < hbCutoff;
@@ -265,6 +266,18 @@ describe('scanStuckTasks — 阈值判定', () => {
     });
     const stuck = scanStuckTasks({db, now: () => NOW});
     assert.equal(stuck.length, 0);
+  });
+
+  it('#124/T4 code-review 修复：waiting_user_input 不扫（HITL 中断态等人，不是 stuck）', () => {
+    // 即使 heartbeat 过期，HITL 中断态任务也不应被 reap——用户可能在长时间思考审批
+    const db = makeDb({
+      tasks: [{
+        id: 7, status: 'waiting_user_input', origin: 'agent', attempt_count: 0, max_retry_count: 3,
+        last_heartbeat_at: OLD, updated_at: OLD, project_id: 1, user_goal: 'g',
+      }],
+    });
+    const stuck = scanStuckTasks({db, now: () => NOW});
+    assert.equal(stuck.length, 0, 'waiting_user_input 不应被 reaper 扫到');
   });
 
   it('关联 artifact 查询正确（article 类型 + 最近一条）', () => {

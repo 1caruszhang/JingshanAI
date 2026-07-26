@@ -305,8 +305,11 @@ describe('getRetryBudget / incrementAttemptCount', () => {
 // ── ACTIVE_TASK_STATUSES ────────────────────────────────────────────────────
 
 describe('ACTIVE_TASK_STATUSES — reaper 扫描范围', () => {
-  it('包含 4 个活跃态，不含终态', () => {
-    assert.deepEqual([...ACTIVE_TASK_STATUSES], ['running', 'waiting_user_input', 'paused', 'retrying']);
+  it('包含 3 个活跃态（不含 waiting_user_input），不含终态', () => {
+    // #124/T4 code-review 修复：waiting_user_input 是 HITL 中断态（等用户），
+    // 不是 stuck——reaper 不应扫。详见 taskStateManager.ts 注释。
+    assert.deepEqual([...ACTIVE_TASK_STATUSES], ['running', 'paused', 'retrying']);
+    assert.equal(ACTIVE_TASK_STATUSES.includes('waiting_user_input'), false, 'waiting_user_input 不应被 reap');
     assert.equal(ACTIVE_TASK_STATUSES.includes('completed'), false);
     assert.equal(ACTIVE_TASK_STATUSES.includes('failed'), false);
   });

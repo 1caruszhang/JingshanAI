@@ -66,10 +66,22 @@ const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   failed: [], // 终态
 };
 
-/** 活跃态集合（reaper 扫描范围）。 */
+/**
+ * 活跃态集合（reaper 扫描范围）。
+ *
+ * #124/T4 code-review 修复：**不含 `waiting_user_input`**。HITL 中断态的任务在
+ * 等用户审批/回复，可能长时间（>reaper 阈值）无心跳——这是合法的"等人"状态，
+ * 不是 stuck。把它纳入 reaper 会误杀正在等待用户决策的任务。
+ *
+ * waiting_user_input 的回收靠用户主动（resume / cancel / timeout by product decision），
+ * 不靠 reaper。
+ *
+ * paused 同理也是"等人"态（用户暂停），但从 transition 图上 paused 是用户显式动作
+ * 的产物，理论上不该长期停留——保留在 reaper 范围内作为兜底（如用户暂停后忘记恢复）。
+ * 若产品决定 paused 也不该被 reap，再从这里删。
+ */
 export const ACTIVE_TASK_STATUSES: readonly TaskStatus[] = [
   'running',
-  'waiting_user_input',
   'paused',
   'retrying',
 ];

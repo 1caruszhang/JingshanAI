@@ -13,7 +13,6 @@
  * 设计权威：https://github.com/1caruszhang/jingshanAI/issues/124
  */
 
-import {getDb} from '../../db/connection.ts';
 import {runReaperPass} from './reaper.ts';
 
 /** reaper 扫描间隔（ms）。 */
@@ -63,15 +62,4 @@ export function startReaperScheduler(opts: ReaperSchedulerOptions = {}): () => v
       handle = null;
     }
   };
-}
-
-/**
- * 便捷方法：跑一次 reaper pass（手动触发 / 测试用）。
- *
- * 供 main.ts 启动时显式调用（如果不想用 scheduler 的 runImmediately 选项）。
- */
-export async function runReaperOnce(): Promise<void> {
-  const _db = getDb(); // 确保 db 已初始化
-  void _db;
-  await runReaperPass();
 }
