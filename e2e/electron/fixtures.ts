@@ -17,7 +17,7 @@
 import {test as base, expect} from '@playwright/test';
 import {createServer, type ViteDevServer} from 'vite';
 import * as esbuild from 'esbuild';
-import {mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, copyFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -217,62 +217,6 @@ async function runElectronNode(scriptPath: string): Promise<{stdout: string; cod
   });
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// FINDING (T2 fresh-DB regression): the app CRASHES on a fresh DB.
-// 029_agent_tasks_origin.sql does `ALTER TABLE agent_tasks ADD COLUMN origin`,
-// but 001_init.sql ALREADY creates agent_tasks with origin + parent_task_id
-// (added retroactively to mirror 029 on fresh DBs). On a fresh DB, 001 wins,
-// then 029's ALTER throws "duplicate column name: origin" — unhandled, kills
-// the main process before firstWindow. Existing dev DBs don't hit this because
-// 029 was applied before 001 grew those columns.
-//
-// This is a real T2 bug, surfaced by this very harness (#147's job). #147's
-// contract says "report, don't fix" — so we do NOT touch app code. Instead
-// this harness-only shim makes 029 idempotent FOR THE DURATION OF THE RUN
-// (column-existence-guarded ALTER), so the verification can proceed and
-// exercise the actual 4-type pipeline. The bug is restated in the resolution
-// so it gets its own fix ticket.
-const MIGRATION_029 = join(ROOT, 'electron/db/schema/029_agent_tasks_origin.sql');
-const MIGRATION_029_BAK = MIGRATION_029 + '.t2verify-bak';
-let migration029Shimmed = false;
-
-/** Apply the harness-only idempotency shim to 029 (backs up the original). */
-function applyMigration029Shim(): void {
-  // Safety net: if a prior run crashed mid-shim, restore before re-shimming
-  // so we never shim a shim or leave the worktree dirty.
-  if (existsSync(MIGRATION_029_BAK)) {
-    copyFileSync(MIGRATION_029_BAK, MIGRATION_029);
-  }
-  if (migration029Shimmed || !existsSync(MIGRATION_029)) return;
-  copyFileSync(MIGRATION_029, MIGRATION_029_BAK);
-  // Replace the two bare ALTER ADD COLUMN statements with a no-op. 001_init
-  // already creates these columns on a fresh DB, so 029's ALTER is redundant
-  // and only crashes. (sqlite ALTER has no IF NOT EXISTS, so we just drop
-  // the redundant statements entirely for the harness run.)
-  const guarded = `-- [T2-verify #147 harness shim] made idempotent for fresh-DB runs.
--- The bare ALTER ADD COLUMN origin/parent_task_id below crashes the app on
--- a fresh DB because 001_init.sql ALREADY creates those columns. Redundant
--- on a fresh DB, so no-op'd here so the verification harness can boot. The
--- real fix belongs in app code (see #147 resolution / FINDING).
--- Original statements preserved as comments:
--- ALTER TABLE agent_tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('agent', 'ipc', 'resumed'));
--- ALTER TABLE agent_tasks ADD COLUMN parent_task_id INTEGER REFERENCES agent_tasks(id) ON DELETE SET NULL;
-SELECT 1;
-`;
-  writeFileSync(MIGRATION_029, guarded);
-  migration029Shimmed = true;
-}
-
-/** Restore the original 029 (called in afterAll). */
-function restoreMigration029(): void {
-  if (!migration029Shimmed) return;
-  if (existsSync(MIGRATION_029_BAK)) {
-    copyFileSync(MIGRATION_029_BAK, MIGRATION_029);
-    rmSync(MIGRATION_029_BAK, {force: true});
-  }
-  migration029Shimmed = false;
-}
-
 /**
  * Run a read query against the temp DB via Electron-as-node (better-sqlite3
  * needs Electron's ABI). Returns rows. Used for completion judgment and
@@ -309,19 +253,6 @@ db.close();
   }
   return parsed as T[];
 }
-
-// Process-exit safety net: if the test process is killed (SIGINT/SIGTERM/
-// crash) afterAll won't run. Restore on exit so the worktree never ships
-// with the shimmed migration.
-process.on('exit', restoreMigration029);
-process.on('SIGINT', () => {
-  restoreMigration029();
-  process.exit(130);
-});
-process.on('SIGTERM', () => {
-  restoreMigration029();
-  process.exit(143);
-});
 
 async function launchElectron(
   userDataDir: string,
@@ -370,9 +301,15 @@ async function launchElectron(
  *   1. ABI mismatch: better-sqlite3's .node is built for Electron's ABI by
  *      `electron-rebuild`. Plain node (different ABI) refuses it. So the seed
  *      script runs under node_modules/electron/cli.js, not plain node.
- *   2. Fresh-DB migration crash: 029 ALTERs columns 001 already creates. We
- *      apply the harness-only 029 idempotency shim (applyMigration029Shim)
- *      BEFORE this runs, so migrations apply cleanly on a fresh DB.
+ *   2. Fresh-DB migration idempotency: 029 ALTERs columns 001 already
+ *      creates. runMigrations strips redundant ALTER ADD COLUMN via a
+ *      pragma_table_info guard (see electron/db/migrations.ts
+ *      guardAlterAddColumnSql), so migrations apply cleanly on a fresh DB
+ *      without a harness shim. This seed-side loop applies migrations
+ *      independently of runMigrations, so it must mirror that guard inline
+ *      (the seed script runs as plain CJS under Electron-node and cannot
+ *      import the TS module). guardAlterAddColumn below is the JS twin of
+ *      guardAlterAddColumnSql.
  *
  * Doing it pre-launch means the app boots into an already-seeded DB — the
  * sidebar's first project:list sees the seeded project. NO page.reload()
@@ -395,7 +332,28 @@ db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 // Apply migrations in filename order, recorded in __migrations (mirrors the
 // app's runMigrations, but we run it ourselves so seeding is done pre-launch).
-// The 029 idempotency shim is already applied to the schema dir by the fixture.
+// 029 is genuinely idempotent now — runMigrations strips redundant ALTER ADD
+// COLUMN via pragma_table_info (see electron/db/migrations.ts). This seed-side
+// loop applies migrations itself, so it must mirror the guard inline: the JS
+// twin guardAlterAddColumn below drops any `ALTER TABLE <t> ADD COLUMN <c>`
+// whose <c> already exists, exactly like guardAlterAddColumnSql.
+function guardAlterAddColumn(db, sql) {
+  const kept = [];
+  for (const raw of sql.split(';')) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    // Strip leading `--` comment lines, then test for ALTER TABLE ADD COLUMN.
+    const stripped = trimmed.split('\\n').map(l => l.trimStart()).filter(l => !l.startsWith('--')).join('\\n').trim();
+    const m = stripped.match(/^ALTER\\s+TABLE\\s+(\\w+)\\s+ADD\\s+(?:COLUMN\\s+)?(\\w+)/i);
+    if (m) {
+      const tbl = m[1], col = m[2];
+      const row = db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('" + tbl.replace(/'/g, "''") + "') WHERE name = ?").get(col);
+      if (row && row.n > 0) continue; // column already exists → drop this statement
+    }
+    kept.push(raw);
+  }
+  return kept.join(';').trim();
+}
 db.exec("CREATE TABLE IF NOT EXISTS __migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))");
 const cur = (db.prepare('SELECT MAX(version) as v FROM __migrations').get() || {}).v || 0;
 const files = fs.readdirSync(${JSON.stringify(schemaDir)}).filter(f => /^\\d+_.*\\.sql$/.test(f)).sort();
@@ -403,7 +361,8 @@ for (const f of files) {
   const version = parseInt(f.match(/^(\\d+)_/)[1], 10);
   if (version <= cur) continue;
   const sql = fs.readFileSync(path.join(${JSON.stringify(schemaDir)}, f), 'utf8');
-  db.transaction(() => { db.exec(sql); db.prepare('INSERT INTO __migrations (version) VALUES (?)').run(version); })();
+  const guarded = guardAlterAddColumn(db, sql);
+  db.transaction(() => { db.exec(guarded); db.prepare('INSERT INTO __migrations (version) VALUES (?)').run(version); })();
 }
 // Seed.
 const projectName = ${JSON.stringify(PROJECT_NAME)};
@@ -579,11 +538,7 @@ export const test = base.extend<ElectronFixtures, WorkerFixtures>({
 
         // 1. Build main + preload.
         await buildElectron();
-        // 1b. Harness-only idempotency shim for 029 (see FINDING above). MUST
-        //     run before seeding — the seed script applies migrations itself
-        //     and the un-shimmed 029 would crash on a fresh DB.
-        applyMigration029Shim();
-        // 1c. Disable Vite's file watching + HMR in THIS process so the run
+        // 1b. Disable Vite's file watching + HMR in THIS process so the run
         //     is unaffected by fs churn. vite.config.ts reads this. Must be
         //     set before startVite() creates the server.
         process.env.DISABLE_HMR = 'true';
@@ -743,9 +698,6 @@ test.afterEach(async ({}, testInfo) => {
 
 // afterAll: tear everything down.
 test.afterAll(async () => {
-  // Restore the harness-only 029 shim BEFORE anything else so the worktree
-  // is left pristine even if app teardown throws.
-  restoreMigration029();
   try {
     await state.electronApp?.close();
   } catch {
