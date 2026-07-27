@@ -106,12 +106,84 @@ function formatEvidencePack(ep: EvidencePackData): string {
 
 // ── System prompt ────────────────────────────────────────────────────────────
 
-function loadContentSystemPrompt(): string {
+// #163/T3: lazy singleton 缓存——首次 getContentSystemPrompt() 读盘+拼接，
+// 后续直接返回缓存值。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+let cachedContentSystemPrompt: string | null = null;
+
+function getContentSystemPrompt(): string {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildContentSystemPrompt();
+  }
+  if (cachedContentSystemPrompt === null) {
+    cachedContentSystemPrompt = buildContentSystemPrompt();
+  }
+  return cachedContentSystemPrompt;
+}
+
+function buildContentSystemPrompt(): string {
   const soulAndRule = loadSoulAndRule();
   const agentPath = join(process.cwd(), 'agents', 'content', 'AGENT.md');
   const raw = readFileSync(agentPath, 'utf8');
   const body = stripFrontmatter(raw);
   return `${soulAndRule}\n\n${body}`;
+}
+
+// ── #163/T3 非 taskId 部分缓存（Option A） ────────────────────────────────────
+//
+// ContentAgent 的 8 个工具中 7 个与 taskId 无关（title_generate + 6 个 GEO 优化器），
+// 加上 systemPrompt 与 model（ChatOpenAI），都属于"非 taskId 部分"——同进程内静态，
+// 缓存为 singleton 即可。commit_article 工具闭包 taskId，每次工厂调用仍需新建。
+//
+// 选择 Option A（缓存非 taskId 部分）而非 Option B（按 taskId 缓存整个 agent）的原因：
+//   - taskId 是 per-task 的、无界增长的（每个 CEO 派发任务一个 id），按 taskId 缓存
+//     会导致 Map 无限增长（内存泄漏）；
+//   - 非 taskId 部分（systemPrompt / model / 7 个工具）真正属于"进程级静态资源"，
+//     缓存它们收益最大；
+//   - 工厂仍保持 (taskId) => SubAgent 签名，taskId 通过闭包注入 commit_article，
+//     对调用方透明。
+
+let cachedContentModel: ReturnType<typeof createAgentModel> | null = null;
+function getContentModel(): ReturnType<typeof createAgentModel> {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return createAgentModel();
+  }
+  if (cachedContentModel === null) {
+    cachedContentModel = createAgentModel();
+  }
+  return cachedContentModel;
+}
+
+interface ContentSharedTools {
+  titleGenerate: StructuredTool;
+  geoCitationWrite: StructuredTool;
+  geoStructuredWrite: StructuredTool;
+  geoContentOptimize: StructuredTool;
+  geoSentimentOptimize: StructuredTool;
+  geoMultilingualOptimize: StructuredTool;
+  geoLocalOptimize: StructuredTool;
+}
+
+let cachedContentSharedTools: ContentSharedTools | null = null;
+function getContentSharedTools(): ContentSharedTools {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildContentSharedTools();
+  }
+  if (cachedContentSharedTools === null) {
+    cachedContentSharedTools = buildContentSharedTools();
+  }
+  return cachedContentSharedTools;
+}
+
+function buildContentSharedTools(): ContentSharedTools {
+  return {
+    titleGenerate: createTitleGenerateTool(),
+    geoCitationWrite: createGeoCitationWriteTool(),
+    geoStructuredWrite: createGeoStructuredWriteTool(),
+    geoContentOptimize: createGeoContentOptimizeTool(),
+    geoSentimentOptimize: createGeoSentimentOptimizeTool(),
+    geoMultilingualOptimize: createGeoMultilingualOptimizeTool(),
+    geoLocalOptimize: createGeoLocalOptimizeTool(),
+  };
 }
 
 // ── Precondition helpers ─────────────────────────────────────────────────────
@@ -691,25 +763,29 @@ ${input.content.slice(0, 4000)}
  * - interruptOn: {} — ContentAgent 工具均为纯生成或确定性 pipeline 调用，无需 HITL。
  */
 export function createContentAgent(taskId: number): SubAgent {
+  // #163/T3: systemPrompt / model / 7 个非 taskId 工具走 singleton 缓存。
+  // 仅 commit_article 工具因闭包 taskId 每次新建（task:artifact = 1:N）。
+  const shared = getContentSharedTools();
   return {
     name: 'content-agent',
     description:
       '文章生成与 GEO 优化子 agent。负责调用确定性 pipeline 生成 4 类文章（ranking/news/review/consultation）、标题生成和 6 大 GEO 优化器。当用户要求"写文章""生成排行榜/新闻稿/测评/咨询文章""生成标题""GEO 优化""内容审计"时使用此 agent。',
-    systemPrompt: loadContentSystemPrompt(),
+    systemPrompt: getContentSystemPrompt(),
     tools: [
       // #144/T2-c: 文章生成入口（调 executeArticlePipeline；退役原 5 个 ranking 工具）
+      // taskId 通过闭包注入——这是唯一与 taskId 耦合的工具，每次工厂调用新建。
       createCommitArticleTool(taskId),
       // #82: 标题生成（保留，与 IPC title:generate 双份记 follow-up）
-      createTitleGenerateTool(),
+      shared.titleGenerate,
       // #84: GEO 优化器（6 tools，纯生成不写库）
-      createGeoCitationWriteTool(),
-      createGeoStructuredWriteTool(),
-      createGeoContentOptimizeTool(),
-      createGeoSentimentOptimizeTool(),
-      createGeoMultilingualOptimizeTool(),
-      createGeoLocalOptimizeTool(),
+      shared.geoCitationWrite,
+      shared.geoStructuredWrite,
+      shared.geoContentOptimize,
+      shared.geoSentimentOptimize,
+      shared.geoMultilingualOptimize,
+      shared.geoLocalOptimize,
     ],
-    model: createAgentModel(),
+    model: getContentModel(),
     interruptOn: {},
   };
 }

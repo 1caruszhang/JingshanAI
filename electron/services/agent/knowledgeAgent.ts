@@ -26,7 +26,21 @@ import {
 
 // ── System prompt ────────────────────────────────────────────────────────────────
 
-function loadKnowledgeSystemPrompt(): string {
+// #163/T3: lazy singleton 缓存——首次 getKnowledgeSystemPrompt() 读盘+拼接，
+// 后续直接返回缓存值。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+let cachedKnowledgeSystemPrompt: string | null = null;
+
+function getKnowledgeSystemPrompt(): string {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildKnowledgeSystemPrompt();
+  }
+  if (cachedKnowledgeSystemPrompt === null) {
+    cachedKnowledgeSystemPrompt = buildKnowledgeSystemPrompt();
+  }
+  return cachedKnowledgeSystemPrompt;
+}
+
+function buildKnowledgeSystemPrompt(): string {
   const soulAndRule = loadSoulAndRule();
   const agentPath = join(process.cwd(), 'agents', 'knowledge', 'AGENT.md');
   const raw = readFileSync(agentPath, 'utf8');
@@ -101,15 +115,31 @@ function createFactExtractTool(): StructuredTool {
  * 返回 DeepAgents SubAgent 配置，供 createDeepAgent({subagents: [...]}) 使用。
  * CEO 通过内置 task(subagent_type="knowledge-agent", description="...") 工具派发。
  *
+ * #163/T3: KnowledgeAgent 无 taskId 依赖（fact_extract 工具不闭包任务 id），
+ * 整个 SubAgent 是进程级静态资源 → 缓存为 lazy singleton。首次调用构造，后续命中缓存。
+ * DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+ *
  * Feature flags:
  * - interruptOn: { fact_extract: true } — #79 HITL: fact_extract 前需用户审批
  */
+let cachedKnowledgeAgent: SubAgent | null = null;
+
 export function createKnowledgeAgent(): SubAgent {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildKnowledgeAgent();
+  }
+  if (cachedKnowledgeAgent === null) {
+    cachedKnowledgeAgent = buildKnowledgeAgent();
+  }
+  return cachedKnowledgeAgent;
+}
+
+function buildKnowledgeAgent(): SubAgent {
   return {
     name: 'knowledge-agent',
     description:
       '知识库管理与事实抽取子 agent。负责从已上传的企业资料中抽取结构化事实（公司全称、产品服务、核心优势等），写入 enterprise_facts 表供后续审核。当用户要求"抽取企业事实""fact extract"时使用此 agent。',
-    systemPrompt: loadKnowledgeSystemPrompt(),
+    systemPrompt: getKnowledgeSystemPrompt(),
     tools: [createFactExtractTool()],
     model: createAgentModel(),
     interruptOn: {

@@ -174,7 +174,21 @@ function formatPreconditionError(result: PreconditionResult): string {
 
 // ── System prompt ────────────────────────────────────────────────────────────
 
-function loadReviewSystemPrompt(): string {
+// #163/T3: lazy singleton 缓存——首次 getReviewSystemPrompt() 读盘+拼接，
+// 后续直接返回缓存值。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+let cachedReviewSystemPrompt: string | null = null;
+
+function getReviewSystemPrompt(): string {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildReviewSystemPrompt();
+  }
+  if (cachedReviewSystemPrompt === null) {
+    cachedReviewSystemPrompt = buildReviewSystemPrompt();
+  }
+  return cachedReviewSystemPrompt;
+}
+
+function buildReviewSystemPrompt(): string {
   const soulAndRule = loadSoulAndRule();
   const agentPath = join(process.cwd(), 'agents', 'review', 'AGENT.md');
   const raw = readFileSync(agentPath, 'utf8');
@@ -424,14 +438,30 @@ function createGeoReviewTool(): StructuredTool {
  * 返回 DeepAgents SubAgent 配置，供 createDeepAgent({subagents: [...]}) 使用。
  * CEO 通过内置 task(subagent_type="review-agent", description="...") 工具派发。
  *
+ * #163/T3: ReviewAgent 无 taskId 依赖（5 个审核工具都不闭包任务 id），整个 SubAgent
+ * 是进程级静态资源 → 缓存为 lazy singleton。首次调用构造，后续命中缓存。
+ * DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+ *
  * interruptOn: {} —— 审核操作本身是安全门，不触发 HITL 中断。
  */
+let cachedReviewAgent: SubAgent | null = null;
+
 export function createReviewAgent(): SubAgent {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildReviewAgent();
+  }
+  if (cachedReviewAgent === null) {
+    cachedReviewAgent = buildReviewAgent();
+  }
+  return cachedReviewAgent;
+}
+
+function buildReviewAgent(): SubAgent {
   return {
     name: 'review-agent',
     description:
       'Claim 审核链 + GEO 质量审核子 agent。负责对已生成文章执行完整审核链：claim.parsing（解析断言）→ claim-source-mapping（来源映射）→ geo-fact-checker（事实核查）→ claim.review（Claim 真伪审核）→ geo.review（GEO 质量审核）。当用户要求"审核文章 Claim""事实核查""GEO 审核""review article"时使用此 agent。',
-    systemPrompt: loadReviewSystemPrompt(),
+    systemPrompt: getReviewSystemPrompt(),
     tools: [
       createClaimParsingTool(),
       createClaimSourceMappingTool(),

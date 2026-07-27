@@ -36,6 +36,9 @@ import {Command, isGraphInterrupt} from '@langchain/langgraph';
 import {getDb} from '../../db/connection.ts';
 import {getCheckpointer} from './checkpointer.ts';
 import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
+// #163/T3: getCeoSystemPrompt 是 lazy singleton——首次调用读盘+拼接，后续命中缓存。
+// DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。实现见 ./ceoPromptCache.ts。
+import {getCeoSystemPrompt} from './ceoPromptCache.ts';
 import {createAgentModel} from './geoAgentModel.ts';
 import {assembleConversationContext, getMemoryPreamble, maybeTriggerSummary} from './contextManager.ts';
 import {
@@ -92,17 +95,13 @@ export interface RunDeepAgentTaskOptions {
 }
 
 /**
- * 加载 CEO 系统 prompt：soul.md（身份） + rule.md（硬约束） + CEO AGENT.md body（角色/决策流程/工具白名单）。
+ * CEO system prompt 现通过 #163/T3 的 lazy singleton `getCeoSystemPrompt()` 获取
+ * （实现见 ./ceoPromptCache.ts）。原 loadCeoSystemPrompt 每次调用都 readFileSync
+ * +拼接 31KB，已替换为模块级缓存——首次调用读盘+拼接，后续直接返回缓存值。
+ * DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
  *
- * CEO AGENT.md 的 YAML frontmatter（工具声明/权限等元数据）被剥离，仅注入正文指令。
+ * soul.md / rule.md / CEO AGENT.md 内容未变；缓存纯性能优化，行为对调用方透明。
  */
-function loadCeoSystemPrompt(): string {
-  const soulAndRule = loadSoulAndRule();
-  const ceoPath = join(process.cwd(), 'agents', 'ceo', 'AGENT.md');
-  const raw = readFileSync(ceoPath, 'utf8');
-  const body = stripFrontmatter(raw);
-  return `${soulAndRule}\n\n${body}`;
-}
 
 /**
  * #144/T2-c：只读扫项目的未完成 task，注入 CEO context。实现在 ./pendingTasksContext.ts
@@ -174,7 +173,9 @@ export async function runDeepAgentTask(
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} model created`);
 
     // 3. 构建 CEO system prompt
-    const systemPrompt = loadCeoSystemPrompt();
+    //    #163/T3: getCeoSystemPrompt 是 lazy singleton——首次读盘+拼接，后续命中缓存。
+    //    DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载 AGENT.md 后即时生效）。
+    const systemPrompt = getCeoSystemPrompt();
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} system prompt loaded (${systemPrompt.length} chars)`);
 
     // 4. 组装 CEO 工具集（只读查询 + project_create，通过 task 工具派发子 agent）

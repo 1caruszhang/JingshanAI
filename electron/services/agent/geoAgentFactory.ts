@@ -1,4 +1,5 @@
 import {tool} from '@langchain/core/tools';
+import type {StructuredTool} from '@langchain/core/tools';
 import {z} from 'zod';
 import type {createAgentModel} from './geoAgentModel.ts';
 import {searchSimilarChunks} from '../vectorStore.ts';
@@ -255,8 +256,26 @@ export function createAnswerUserTool(model: ReturnType<typeof createAgentModel>)
   );
 }
 
-/** `project_list` 工具工厂 — 列出所有项目。 */
+/** `project_list` 工具工厂 — 列出所有项目。
+ *
+ * #163/T3: 改为 lazy singleton 缓存——无参数工具同进程内静态，重复构造无意义。
+ * 首次调用构造，后续命中缓存。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+ */
+let cachedProjectListTool: StructuredTool | null = null;
+let cachedProjectCreateTool: StructuredTool | null = null;
+let cachedKbSearchTool: StructuredTool | null = null;
+
 export function createProjectListTool() {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildProjectListTool();
+  }
+  if (cachedProjectListTool === null) {
+    cachedProjectListTool = buildProjectListTool();
+  }
+  return cachedProjectListTool;
+}
+
+function buildProjectListTool() {
   return tool(
     async () => {
       const db = getDb();
@@ -275,8 +294,18 @@ export function createProjectListTool() {
   );
 }
 
-/** `project_create` 工具工厂 — 创建新项目。 */
+/** `project_create` 工具工厂 — 创建新项目。同上 lazy singleton。 */
 export function createProjectCreateTool() {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildProjectCreateTool();
+  }
+  if (cachedProjectCreateTool === null) {
+    cachedProjectCreateTool = buildProjectCreateTool();
+  }
+  return cachedProjectCreateTool;
+}
+
+function buildProjectCreateTool() {
   return tool(
     async (input) => {
       const db = getDb();
@@ -301,8 +330,18 @@ export function createProjectCreateTool() {
   );
 }
 
-/** `kb_search` 工具工厂 — 向量检索知识库。 */
+/** `kb_search` 工具工厂 — 向量检索知识库。同上 lazy singleton。 */
 export function createKbSearchTool() {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildKbSearchTool();
+  }
+  if (cachedKbSearchTool === null) {
+    cachedKbSearchTool = buildKbSearchTool();
+  }
+  return cachedKbSearchTool;
+}
+
+function buildKbSearchTool() {
   return tool(
     async (input) => {
       const queryVector = await embedText(input.query);

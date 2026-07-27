@@ -32,7 +32,21 @@ import {
 
 // ── System prompt ────────────────────────────────────────────────────────────────
 
-function loadFactSystemPrompt(): string {
+// #163/T3: lazy singleton 缓存——首次 getFactSystemPrompt() 读盘+拼接，
+// 后续直接返回缓存值。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+let cachedFactSystemPrompt: string | null = null;
+
+function getFactSystemPrompt(): string {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildFactSystemPrompt();
+  }
+  if (cachedFactSystemPrompt === null) {
+    cachedFactSystemPrompt = buildFactSystemPrompt();
+  }
+  return cachedFactSystemPrompt;
+}
+
+function buildFactSystemPrompt(): string {
   const soulAndRule = loadSoulAndRule();
   const agentPath = join(process.cwd(), 'agents', 'fact', 'AGENT.md');
   const raw = readFileSync(agentPath, 'utf8');
@@ -162,15 +176,31 @@ function createSourceDiscoverTool(): StructuredTool {
  * 返回 DeepAgents SubAgent 配置，供 createDeepAgent({subagents: [...]}) 使用。
  * CEO 通过内置 task(subagent_type="fact-agent", description="...") 工具派发。
  *
+ * #163/T3: FactAgent 无 taskId 依赖（question_generate / source_discover 都不闭包
+ * 任务 id），整个 SubAgent 是进程级静态资源 → 缓存为 lazy singleton。首次调用构造，
+ * 后续命中缓存。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+ *
  * Feature flags:
  * - interruptOn: { question_generate: true, source_discover: true } — #79 HITL: 工具执行前需用户审批
  */
+let cachedFactAgent: SubAgent | null = null;
+
 export function createFactAgent(): SubAgent {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildFactAgent();
+  }
+  if (cachedFactAgent === null) {
+    cachedFactAgent = buildFactAgent();
+  }
+  return cachedFactAgent;
+}
+
+function buildFactAgent(): SubAgent {
   return {
     name: 'fact-agent',
     description:
       '问题池生成与信源发现子 agent。负责基于已确认企业事实生成目标问题池（含商业价值评分），并为选中问题发现权威参考信源。当用户要求"生成问题池""发现信源""question generate""source discover"时使用此 agent。',
-    systemPrompt: loadFactSystemPrompt(),
+    systemPrompt: getFactSystemPrompt(),
     tools: [createQuestionGenerateTool(), createSourceDiscoverTool()],
     model: createAgentModel(),
     interruptOn: {

@@ -36,12 +36,48 @@ import {
 
 // ── System prompt ────────────────────────────────────────────────────────────────
 
-function loadPublishSystemPrompt(): string {
+// #163/T3: lazy singleton 缓存——首次 getPublishSystemPrompt() 读盘+拼接，
+// 后续直接返回缓存值。DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。
+let cachedPublishSystemPrompt: string | null = null;
+
+function getPublishSystemPrompt(): string {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return buildPublishSystemPrompt();
+  }
+  if (cachedPublishSystemPrompt === null) {
+    cachedPublishSystemPrompt = buildPublishSystemPrompt();
+  }
+  return cachedPublishSystemPrompt;
+}
+
+function buildPublishSystemPrompt(): string {
   const soulAndRule = loadSoulAndRule();
   const agentPath = join(process.cwd(), 'agents', 'publish', 'AGENT.md');
   const raw = readFileSync(agentPath, 'utf8');
   const body = stripFrontmatter(raw);
   return `${soulAndRule}\n\n${body}`;
+}
+
+// ── #163/T3 非 taskId 部分缓存（Option A） ────────────────────────────────────
+//
+// PublishAgent 的 2 个工具（publish_plan / publish_execute）都闭包 taskId，所以
+// 真正"非 taskId"的部分只有 systemPrompt 与 model（ChatOpenAI）。这两者缓存为
+// singleton。工厂仍保持 (taskId) => SubAgent 签名，taskId 透传给两个工具的闭包。
+//
+// 选择 Option A（缓存非 taskId 部分）而非 Option B（按 taskId 缓存整个 agent）：
+//   - taskId 无界增长（每 CEO 派发任务一个 id），按 taskId 缓存 Map 会泄漏内存；
+//   - systemPrompt / model 属于进程级静态资源，缓存收益明确；
+//   - 工具闭包 taskId 是必须的（task:publish = 1:N），无法缓存。
+
+let cachedPublishModel: ReturnType<typeof createAgentModel> | null = null;
+function getPublishModel(): ReturnType<typeof createAgentModel> {
+  if (process.env.DISABLE_PROMPT_CACHE === 'true') {
+    return createAgentModel();
+  }
+  if (cachedPublishModel === null) {
+    cachedPublishModel = createAgentModel();
+  }
+  return cachedPublishModel;
 }
 
 // ── publish_plan tool ────────────────────────────────────────────────────────────
@@ -176,13 +212,15 @@ legacy 渠道入参 publishedUrl 必填；chaojimeijie 渠道可不传。返回 
  * - publish_execute 同步推进，不走 HITL（published 是 DB 真相，visibility 是观测）
  */
 export function createPublishAgent(taskId: number): SubAgent {
+  // #163/T3: systemPrompt / model 走 singleton 缓存。
+  // publish_plan / publish_execute 两个工具闭包 taskId，每次工厂调用新建。
   return {
     name: 'publish-agent',
     description:
       '发布与可见性检测子 agent。负责制定发布计划（创建 pending publish_records，需人工审批后执行）、执行发布（转 published + 异步触发豆包可见性检测）。当用户要求"发布计划""准备发布""publish"时使用此 agent。',
-    systemPrompt: loadPublishSystemPrompt(),
+    systemPrompt: getPublishSystemPrompt(),
     tools: [createPublishPlanTool(taskId), createPublishExecuteTool(taskId)],
-    model: createAgentModel(),
+    model: getPublishModel(),
     interruptOn: {
       publish_plan: true,
     },
