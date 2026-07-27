@@ -400,6 +400,66 @@ describe('端到端冒烟（IPC 路径）— #146/T2-e', () => {
   });
 });
 
+// ── 场景 1.5（#184 / Phase B4）：按钮起的 origin='ipc-button' task → agent 扫描可见（origin-blind）─
+//
+// T3 §2.2 + ADR-0001 origin-blind 不变量：按钮入口（origin='ipc-button'）触发的
+// chat 任务，与 chat 入口（origin='agent'）触发的任务同等被 pendingTasksContext
+// 扫描到，渲染不区分来源。这是「按钮触发的 task 在 chat panel 任务面板可见」
+// （AC #2）的代码级断言——pendingTasksContext 不按 origin 过滤。
+
+describe('端到端冒烟（按钮入口 origin-blind）— #184/Phase B4', () => {
+  it('按钮起的 origin=ipc-button task → preamble 扫描可见 + 不暴露 origin（origin-blind）', () => {
+    const {db, seedAgentTask} = makeMemoryDb();
+    // 模拟 ArticleGenerationView 按钮触发的 agentTask:run——origin='ipc-button'
+    // 的 task 行（agentTask:run handler 直接 INSERT，参考 handlers.ts:478-503）。
+    seedAgentTask({
+      id: 777,
+      project_id: 7,
+      status: 'running',
+      origin: 'ipc-button',
+      title: '排行榜文章：竞品 A vs B',
+      current_objective: 'CEO 分析用户意图',
+    });
+
+    const preamble = buildPendingTasksPreamble(7, db);
+
+    // 关键不变量 1：按钮 task 在 preamble 出现（origin-blind 扫描，不过滤 origin）
+    assert.match(preamble, /task #777/, 'ipc-button task 在 preamble 里出现');
+    assert.match(preamble, /排行榜文章：竞品 A vs B/, 'ipc-button task 标题渲染');
+    assert.match(preamble, /status=running/, '状态字段渲染');
+
+    // 关键不变量 2：origin 字段不出现在 preamble 渲染里（与 origin='ipc' 同等待遇，
+    // 参考场景 1 line 372 的断言模式——「混排语义」对 origin='ipc-button' 同样成立）
+    assert.ok(
+      !/origin=ipc-button/.test(preamble),
+      'preamble 不暴露 origin=ipc-button（origin-blind 混排语义）',
+    );
+  });
+
+  it('按钮 task + chat task + IPC task 三类 origin 在同一份 preamble 混排（深度 3 收敛）', () => {
+    const {db, seedAgentTask} = makeMemoryDb({nextTaskId: 1000});
+    // chat 入口
+    seedAgentTask({id: 1001, project_id: 7, status: 'running', origin: 'agent', title: '聊天框起的'});
+    // 按钮入口
+    seedAgentTask({id: 1002, project_id: 7, status: 'running', origin: 'ipc-button', title: '按钮起的'});
+    // 老 IPC 入口（pipeline step 0 自建）
+    ensurePipelineTask(db, basePipelineInput());
+
+    const preamble = buildPendingTasksPreamble(7, db);
+
+    // 三类 origin 的 task 都在 preamble 里——ADR-0001 origin-blind 不变量在 Phase B4
+    // （按钮入口收口到 agentTask:run）后仍成立。
+    assert.match(preamble, /task #1001/, 'chat task 可见');
+    assert.match(preamble, /task #1002/, 'ipc-button task 可见');
+    // IPC task id 由 ensurePipelineTask 自建（basePipelineInput 不传 taskId）
+    const runningTasks = preamble.match(/task #(\d+)[^]*?status=running/g);
+    assert.ok(
+      runningTasks && runningTasks.length >= 3,
+      `至少 3 个 running task 混排，实际：${runningTasks?.length ?? 0}`,
+    );
+  });
+});
+
 // ── 场景 2：跨入口审核推进（接管语义）────────────────────────────────────────
 
 describe('端到端冒烟（接管：跨入口 review_status 推进）— #146/T2-e', () => {

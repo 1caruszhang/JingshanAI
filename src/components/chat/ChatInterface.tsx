@@ -8,6 +8,7 @@ import {
 } from '@/components/ai-elements/conversation';
 import { useTheme } from '@/hooks/use-theme';
 import { useAppState } from '@/context/AppStateContext';
+import { useView } from '@/context/ViewContext';
 import { chatService } from '@/services/chatService';
 import { projectService } from '@/services/projectService';
 import { agentTaskApi } from '@/lib/electron-api';
@@ -131,6 +132,7 @@ export default function ChatInterface({
 }: ChatInterfaceProps) {
   const { lang, t, cls } = useTheme();
   const { currentProject, setCurrentProject, currentChatSession, setCurrentChatSession, refreshProjects } = useAppState();
+  const { viewParams } = useView();
   const [messages, setMessages] = useState<UiChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -246,6 +248,32 @@ export default function ChatInterface({
       setMessages([]);
     }
   }, [currentChatSession, loadMessages]);
+
+  // #184 / Phase B4：按钮入口跳转协议——ArticleGenerationView 等按钮触发
+  // agentTask:run 后 navigateTo('aiAgent', {taskId, sessionId})。ChatInterface 是
+  // KEEP_ALIVE 视图（App.tsx:62），不会 remount；通过本 effect 响应 viewParams.taskId
+  // 变化，自动挂载 AgentTaskProgress 订阅事件流。
+  //
+  // 与 chat 入口（handleSubmit → setActiveTaskId）的语义对齐：
+  //   - 设 activeTaskId → 渲染 AgentTaskProgress（流式 token / HITL 卡片 / CEO thinking）
+  //   - 同步 activeTaskIdRef / activeSessionIdRef（与 generateResponse 一致）
+  //   - isLoading=true 让 AgentTaskProgress 占据消息区
+  //
+  // 任务终态由 AgentTaskProgress 的 onDone / onCompleted 处理——它会轮询 task 状态，
+  // completed/failed 时触发 onDone 清 isLoading（与 chat 入口完全一致）。本 effect
+  // 只负责"跳转进来时挂载"，不重复清理逻辑。
+  useEffect(() => {
+    const taskId = viewParams.taskId as number | undefined;
+    const sessionId = viewParams.sessionId as number | undefined;
+    if (typeof taskId !== 'number') return;
+    // 防御：同 taskId 重复触发（viewParams 引用变化但 taskId 不变）时跳过——
+    // 避免 onCompleted 已清 isLoading 后又被本 effect 重置。
+    if (activeTaskIdRef.current === taskId) return;
+    activeTaskIdRef.current = taskId;
+    activeSessionIdRef.current = sessionId ?? null;
+    setActiveTaskId(taskId);
+    setIsLoading(true);
+  }, [viewParams.taskId, viewParams.sessionId]);
 
   const ensureSession = useCallback(
     async (firstMessageText: string): Promise<ChatSession> => {

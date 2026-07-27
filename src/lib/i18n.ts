@@ -434,6 +434,9 @@ export const i18n = {
     articleGenerate: '生成文章',
     articleGenerating: '生成中…',
     articleGenerateFailed: '生成失败',
+    // #184 / Phase B4：按钮触发的 chat session 标题（i18n 化——title 在侧栏历史列表可见）
+    articleSessionTitleRanking: '排行榜文章：{question}',
+    articleSessionTitleConsultation: '介绍/指南文章：{question}',
     articleAdoptedSources: '参考信源',
     articleClaims: 'Claim 列表',
     articleReviews: '审核记录',
@@ -1023,6 +1026,9 @@ export const i18n = {
     articleGenerate: 'Generate Article',
     articleGenerating: 'Generating…',
     articleGenerateFailed: 'Generation failed',
+    // #184 / Phase B4：按钮触发的 chat session 标题（i18n 化——title 在侧栏历史列表可见）
+    articleSessionTitleRanking: 'Ranking Article: {question}',
+    articleSessionTitleConsultation: 'Guide Article: {question}',
     articleAdoptedSources: 'Reference Sources',
     articleClaims: 'Claims',
     articleReviews: 'Reviews',

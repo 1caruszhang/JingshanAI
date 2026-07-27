@@ -362,6 +362,24 @@ describe('reapTask — origin 分流', () => {
     const t = (db as any).tasks.find((x: MockTask) => x.id === 3);
     assert.equal(t.status, 'failed');
   });
+
+  // #184 / Phase B4：按钮起的 chat 任务（origin='ipc-button'，T3 §2.2）与 origin='agent'
+  // 同走 failed_agent_origin 分支——都是非确定性 agent task，stuck 时靠 retry IPC 恢复，
+  // 不重派 pipeline（pipeline 退役后 origin='ipc' 分支自然消亡）。
+  it('origin=ipc-button → 与 agent 同走 failed_agent_origin 分支（T3 §2.2）', async () => {
+    const db = makeDb({
+      tasks: [{
+        id: 4, status: 'running', origin: 'ipc-button', attempt_count: 0, max_retry_count: 3,
+        last_heartbeat_at: OLD, updated_at: OLD, project_id: 1, user_goal: '为项目 1 生成一篇排行榜文章',
+      }],
+    });
+
+    const result = await reapTask(4, {db});
+
+    assert.equal(result.action, 'failed_agent_origin');
+    const t = (db as any).tasks.find((x: MockTask) => x.id === 4);
+    assert.equal(t.status, 'failed');
+  });
 });
 
 // ── rebuildPipelineInput ────────────────────────────────────────────────────

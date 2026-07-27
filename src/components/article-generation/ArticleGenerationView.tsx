@@ -13,11 +13,12 @@ import {
 import {useTheme} from '@/hooks/use-theme';
 import {useView} from '@/context/ViewContext';
 import {useAppState} from '@/context/AppStateContext';
-import {articleService} from '@/services/articleService';
+import {agentTaskApi} from '@/lib/electron-api';
+import {chatService} from '@/services/chatService';
 import {cn} from '@/lib/utils';
 import {Sparkles, Loader2, FileText, X, Link2} from 'lucide-react';
 import TitlePickerStep from './TitlePickerStep';
-import type {SourceRecommendation} from '@/types/domain';
+import type {ChatSession, SourceRecommendation} from '@/types/domain';
 
 const SUPPORT_ARTICLE_TYPES = [
   {value: 'enterprise_profile', labelZh: '企业介绍', labelEn: 'Enterprise Profile'},
@@ -30,7 +31,7 @@ const SUPPORT_ARTICLE_TYPES = [
 export default function ArticleGenerationView() {
   const {cls, t, lang} = useTheme();
   const {navigateTo, viewParams} = useView();
-  const {currentProject} = useAppState();
+  const {currentProject, setCurrentChatSession} = useAppState();
 
   const [strategy, setStrategy] = useState<'support_article' | 'ranking_article'>('support_article');
   const [supportType, setSupportType] = useState('enterprise_profile');
@@ -94,20 +95,88 @@ export default function ArticleGenerationView() {
     setLoading(true);
     setError(null);
     try {
-      // GEOFlow 收敛入口（Phase C）：统一走 pipeline:run。
-      // 映射：ranking_article → articleType 'ranking'；support_article（任意 supportType）
-      // → articleType 'consultation'（最接近"支持性内容"的 pipeline 体裁）。
-      // supportType（enterprise_profile 等）作为富字段保留，pipeline 内部不强制使用。
-      const articleType = strategy === 'ranking_article' ? 'ranking' : 'consultation';
-      await articleService.pipelineRun({
-        projectId: currentProject.id,
-        articleType,
-        targetQuestion: effectiveQuestion.trim() || defaultQuestion,
-        title: selectedTitle || undefined,
-        competitors: strategy === 'ranking_article' ? competitors : undefined,
-        adoptedSources: adoptedSources.length > 0 ? adoptedSources : undefined,
+      // #184 / Phase B4：按钮入口收口到与 chat 同一个 agentTask:run 链路
+      // （ADR-0001 origin-blind + ADR-0002 v2 runtime）。不再绕过编排层走
+      // pipeline:run——按钮触发的 task 与 chat 触发的 task 同源、同 UI、同状态
+      // 地图可见性。origin='ipc-button' 标记来源，主进程按 GEO_AGENT_V2 flag 分流
+      // v1/v2 runtime；reaper 把它和 origin='agent' 同等对待（标 failed 靠 retry）。
+      //
+      // articleType 映射（保留 ADR-0001 语义）：
+      //   ranking_article → 'ranking'
+      //   support_article（任意 supportType）→ 'consultation'
+      // supportType（enterprise_profile 等）作富字段拼进 userGoal，CEO 自行决定是否
+      // 用——避免按钮侧的隐式约束污染 agent 编排。
+      const articleType: 'ranking' | 'consultation' =
+        strategy === 'ranking_article' ? 'ranking' : 'consultation';
+      const articleTypeZh =
+        strategy === 'ranking_article' ? '排行榜' : '介绍/指南';
+
+      // 按钮消息编码（T3 §2.1）：纯自然语言 userGoal，跳步/参考信源/竞品同样编码
+      // 成自然语言——与 chat 入口完全同构。CEO 看到「为项目 X 生成 Y 文章」模式时
+      // 派 article_writer（与 chat 同语义路径）。
+      const question = effectiveQuestion.trim() || defaultQuestion;
+      const userGoalLines = [
+        `为项目 ${currentProject.id} 生成一篇${articleTypeZh}文章（articleType=${articleType}）。`,
+        `目标问题：${question}`,
+      ];
+      if (strategy === 'ranking_article' && competitors.length > 0) {
+        userGoalLines.push(`竞品：${competitors.join('、')}`);
+      }
+      if (strategy === 'support_article' && supportType) {
+        userGoalLines.push(`内容子类型：${supportType}`);
+      }
+      if (selectedTitle) {
+        userGoalLines.push(`参考标题：${selectedTitle}`);
+      }
+      if (adoptedSources.length > 0) {
+        const sourceText = adoptedSources
+          .map((s) => s.title || s.url)
+          .join('、');
+        userGoalLines.push(`参考信源：${sourceText}`);
+      }
+      const userGoal = userGoalLines.join('\n');
+
+      // #184: title 在侧栏历史列表可见——必须 i18n 化（AGENTS.md §国际化）。
+      // 占位符 {question} 在 useTheme().t 模板替换；截断 30 字符避免标题过长。
+      const titleTemplate =
+        strategy === 'ranking_article'
+          ? (t.articleSessionTitleRanking ?? '排行榜文章：{question}')
+          : (t.articleSessionTitleConsultation ?? '介绍/指南文章：{question}');
+      const title = titleTemplate.replace('{question}', question.slice(0, 30));
+
+      // 1) 创建 chat session + 持久化用户消息——让 chat 历史可见用户请求
+      //    （与 chat 入口的 handleSubmit → saveMessage 同模式）。
+      const sessionId = await chatService.createSession(title);
+      await chatService.addMessage({
+        session_id: sessionId,
+        project_id: currentProject.id,
+        role: 'user',
+        content: userGoal,
+        model: null,
       });
-      navigateTo('contentProduction', { stage: 'drafts' });
+      const session: ChatSession = {
+        id: sessionId,
+        title,
+        session_type: 'public',
+        created_at: new Date().toISOString(),
+      };
+      // 提前设置 currentChatSession——ChatInterface mount 时通过现有 effect
+      // （currentChatSession 变化 → loadMessages）自动加载历史。
+      setCurrentChatSession(session);
+
+      // 2) 调 agentTask:run（origin='ipc-button' 标记来源）。主进程同步 INSERT task 行
+      //    后立即返回（runtime 在后台异步跑），事件流 agentTask:event 实时推到 renderer。
+      const task = await agentTaskApi.run({
+        origin: 'ipc-button',
+        userGoal,
+        projectId: currentProject.id,
+        sessionId,
+        title,
+      });
+
+      // 3) 跳转 chat panel（T3 §2.3）+ 复用 AgentTaskProgress 流式 UI。
+      //    ChatInterface 通过 viewParams.taskId 自动挂载 AgentTaskProgress。
+      navigateTo('aiAgent', { taskId: task.id, sessionId });
     } catch (err) {
       console.error('Article generation failed:', err);
       setError(err instanceof Error ? err.message : (t.articleGenerateFailed ?? '生成失败'));

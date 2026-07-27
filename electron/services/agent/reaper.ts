@@ -53,6 +53,17 @@ type Db = ReturnType<typeof getDbType>;
 /** reaper 判定 stuck 的时间阈值（ms）。heartbeat 30s touch，5min 内应有 ~10 次。 */
 export const HEARTBEAT_STUCK_THRESHOLD_MS = 5 * 60 * 1000;
 
+/**
+ * 「非确定性 agent task」origin 集合（#184 / Phase B4）。
+ *
+ * 这些 origin 起 task 都跑 agent runtime（v1 geoAgentDeepAgentRuntime 或 v2 ceoAgentV2），
+ * stuck 时直接标 failed 靠 retry IPC 恢复（agent 任务不确定，重派会产垃圾稿件）。
+ * - 'agent'：chat 入口用户手动起
+ * - 'ipc-button'：按钮入口起（T3 §2.2 收口到 agentTask:run）
+ * - 'resumed'：retry/resume 路径起的 task
+ */
+const AGENT_TASK_ORIGINS = new Set(['agent', 'ipc-button', 'resumed']);
+
 /** reaper 单次扫描配置。 */
 export interface ScanOptions {
   /** 覆盖默认阈值（测试用）。 */
@@ -171,10 +182,16 @@ export async function reapTask(
   //
   // 新策略：reaper 只负责清理（标 failed + 终态化 artifact），恢复交由用户手动点
   // retry IPC。彻底杜绝自动重派副作用。
+  //
+  // origin 分流（#184 / Phase B4）：
+  //   - 'ipc' → 走确定性 pipeline 重派路径语义（pipeline 退役后该 origin 自然消亡，
+  //     保留分支仅作 ADR-0001 双路径收敛兼容期的兜底）
+  //   - 'agent' / 'ipc-button' / 'resumed' → 非确定性 agent task，stuck 时直接标
+  //     failed 靠 retry IPC 恢复（T3 §2.2 把按钮起的 chat 任务归入此类）
   let action: ReapResult['action'];
   if (task.origin === 'ipc') {
     action = 'failed_budget_exhausted';
-  } else if (task.origin === 'agent' || task.origin === 'resumed') {
+  } else if (AGENT_TASK_ORIGINS.has(task.origin)) {
     action = 'failed_agent_origin';
   } else {
     action = 'failed_unknown_origin';
