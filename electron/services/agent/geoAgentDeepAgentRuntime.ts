@@ -231,9 +231,10 @@ export interface RunDeepAgentTaskOptions {
  *
  * 仍写入 agent_tasks 表以保持与 Renderer 的契约兼容。
  *
- * @deprecated Phase C：聊天框 article 意图已改走 pipeline:run（确定性 pipeline），
- * 不再经此函数。本函数仍服务于 qa/query 意图（暂未瘦身），待 Phase D 评估是否
- * 完全退役或改造为轻量 chat 路径。
+ * #185 / Phase B5：原「聊天框 article 意图已改走 pipeline:run」语义已退役
+ * （pipeline:run IPC + executeArticlePipeline 全部删除）。当前所有 chat 消息
+ * （含 article 意图）统一走本函数 → CEO runtime → deepagents 原生 task 工具
+ * + subagent description 自主调度。Phase D 评估是否完全退役或改造为轻量 chat 路径。
  */
 export async function runDeepAgentTask(
   userGoal: string,

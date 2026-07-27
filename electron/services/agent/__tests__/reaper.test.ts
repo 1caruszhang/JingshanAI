@@ -107,7 +107,7 @@ function makeDb(opts: {
             return a ? {project_id: a.project_id ?? 0} : undefined;
           }
           if (/SELECT\s+t\.project_id/.test(sql)) {
-            // rebuildPipelineInput 的 JOIN 查询
+            // task + artifact JOIN 查询（reaper 内部用）
             const taskId = args[0] as number;
             const t = tasks.find((x) => x.id === taskId);
             if (!t) return undefined;

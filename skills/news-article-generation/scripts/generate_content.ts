@@ -124,7 +124,9 @@ function render(template: string, input: GenerateNewsDraftInput): string {
  * 生成倒金字塔新闻稿骨架。
  *
  * skill 层只产占位符骨架；子序列的两次 LLM 调用（5W1H 提取 → 正文填充）由
- * executeArticlePipeline 的 news 分支执行。本函数无副作用、不调 LLM。
+ * v2 article_writer subagent 执行（ADR-0002 约束 ②）。本函数无副作用、不调 LLM。
+ *
+ * #185 / Phase B5：原 executeArticlePipeline news 分支已退役。
  *
  * @example
  * ```ts

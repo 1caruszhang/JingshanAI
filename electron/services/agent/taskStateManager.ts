@@ -169,8 +169,9 @@ export function transitionTask(
       sets.push('current_objective = ?');
       params.splice(params.length - 1, 0, opts.currentObjective);
     }
-    // completed 态顺便写 completed_at；failed 不写（与 completePipelineTask 对称，
-    // failPipelineTask 不写 completed_at 是历史现状，本模块不纠正以避免行为变更）
+    // completed 态顺便写 completed_at；failed 不写（与原 completePipelineTask 对称，
+    // #185 / Phase B5：completePipelineTask / failPipelineTask 已随 pipeline 退役，
+    // 此处保留 completed_at 的不对称写法以避免行为变更）
     if (target === 'completed') {
       sets.push('completed_at = ?');
       params.splice(params.length - 1, 0, now);
@@ -205,10 +206,13 @@ export function safeTransitionTask(
 }
 
 /**
- * 失败终态便捷方法（reaper / pipeline 失败分支）。
+ * 失败终态便捷方法（reaper / agent runtime 失败分支）。
  *
  * 等价于 `safeTransitionTask(taskId, 'failed', {trigger, currentObjective: reason})`。
- * reason 写入 current_objective（截断到 120 字符，对齐 failPipelineTask）。
+ * reason 写入 current_objective（截断到 120 字符，对齐原 failPipelineTask 习惯）。
+ *
+ * #185 / Phase B5：原 failPipelineTask 已随 pipeline 退役，本函数是当前唯一
+ * 失败终态入口（reaper + retry handler 共用）。
  */
 export function markTaskFailed(
   taskId: number,

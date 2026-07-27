@@ -379,7 +379,7 @@ export default function ChatInterface({
       skipLoadRef.current = false;
 
       // #91: 上传的文本类文件（txt/md）自动录入知识库 → 抽取事实，
-      // 让后续 CEO 子 agent（contentAgent 等）能通过 knowledge_entries 读到内容。
+      // 让后续 CEO 子 agent（article-writer 等）能通过 knowledge_entries 读到内容。
       // 入库后不阻断流程——继续走 generateResponse。
       let filesIngested = false;
       if (currentProject && filesSnapshot) {

@@ -21,8 +21,10 @@
  *
  * 接线：#62 已将 runMdDrivenSkill 接入 runtime 主路径（md-driven migrated skill
  * 分派）。原 tool_call 循环机制（执行器注册表 + 循环驱动模块）在 T2-d/#145 已
- * 删除——副作用工具改由各 article pipeline（executeArticlePipeline 等）确定性
- * 强制执行，本模块仅保留单次生成路径。
+ * 删除——副作用工具改由 v2 commit_article HITL tool（ADR-0002）确定性强制执行，
+ * 本模块仅保留单次生成路径（title-generation 等）。
+ *
+ * #185 / Phase B5：article_pipeline 已退役（executeArticlePipeline 删除）。
  */
 import {getSkill} from './skillRegistry.ts';
 import {loadSoulAndRule} from '../../prompts/loader.ts';

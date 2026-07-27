@@ -94,7 +94,7 @@ export async function handleIngestIntent(
  * 图片等非文本文件会被跳过（当前只支持文本入库）。
  *
  * 这是"上传文档 → 自动入库 → 走原流程"的关键衔接：
- * 子 agent（contentAgent 等）通过 knowledge_entries / 向量库读取数据，
+ * 子 agent（article-writer 等）通过 knowledge_entries / 向量库读取数据，
  * 所以必须先把文件内容落库，子 agent 才看得到。
  *
  * @returns 入库结果；如果没有任何文本文件被成功处理，返回 null。
