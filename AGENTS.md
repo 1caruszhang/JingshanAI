@@ -96,30 +96,25 @@ Electron Main (electron/)
 
 `ViewContext` 管理当前视图（`dashboard`、`aiAgent`、`drafts`、`autoLearning`、`aiWebBuilder`、`kbIngest`、`kbCreate`）。`App.tsx` 根据 `activeView` 渲染对应组件，并包裹 `LayoutShell` 与 `ErrorBoundary`。
 
-### 文章生成：双路径收敛（T2 / #141–#146）
+### 文章生成：双入口收敛到 CEO + 状态机（ADR-0002 / #185）
 
-文章生成有**两个入口，背后跑同一个确定性 pipeline**（GEOFlow 哲学）。两条路径共享 task 生命周期与状态机，**深度 2 收敛**：任一入口起的 task 在另一入口可见且可推进。
+文章生成有**两个入口，背后都走同一个 CEO runtime + 状态机**（ADR-0002 三层约束
+哲学）。两条路径共享 task 生命周期与状态机，**origin-blind 收敛**：任一入口起的
+task 在另一入口可见且可推进。
 
 ```text
-入口 A（聊天框 agent）                  入口 B（Dashboard IPC 按钮）
+入口 A（聊天框 chat）                     入口 B（Dashboard 按钮）
   │                                       │
-  │ CEO 识别文章意图                        │ article:generateRanking
-  │ description 透传 articleType             │ （handler → generateRankingArticleEntry）
-  │ task(content-agent, description)        │
-  │   └→ ContentAgent.commit_article        │
-  │       ({projectId, articleType})        │
+  │ 用户消息直接进 CEO runtime              │ agentTask:run（origin='ipc-button'）
+  │ （agentTask:run，origin='agent'）        │ navigateTo('aiAgent', {taskId, sessionId})
   │                                       │
   └─────────────┬─────────────────────────┘
                 ▼
-   executeArticlePipeline（8 步确定性，仅步骤 4 调 LLM）
+   CEO runtime（deepagents + 三层约束）
        │
-       ├─ step 0 ensurePipelineTask：
-       │    • taskId 传了（入口 A，CEO runtime 已建空壳 origin='agent'）
-       │      → UPDATE current_objective / last_action
-       │    • taskId 没传（入口 B）→ INSERT agent_tasks(origin='ipc', status='running')
-       ├─ step 3 createArticle 携带 taskId → agent_artifacts.task_id 关联
-       ├─ step 8 成功 → UPDATE status='completed'；catch → UPDATE status='failed'
-       └─ 关键节点 updateTaskProgress 更新 last_action（非结构化进度文本）
+       ├─ ① 状态地图锚点：write_todos + projectStore + todosMirrorMiddleware
+       ├─ ② SKILL.md default path：article_writer subagent 等 8 个
+       └─ ③ Zod 硬约束 + 校验守卫层：commit_article 等 20 个 tool（8 HITL）
 
                 ▼
    状态推进统一走 articleWorkflowService.transitionArticle
@@ -128,17 +123,15 @@ Electron Main (electron/)
 
 **关键约定（修改这条链路前必读）：**
 
-- **ContentAgent 不再重复 pipeline 逻辑**。原 5 个 ranking 工具（theme_select / criteria_generate / reason_generate / article_plan / article_generate）已退役，改为单个 `commit_article({projectId, articleType})` 调 pipeline。`articleType` **必填无 fallback**，类型不明时 CEO 反问用户（不代猜、不用 brandConfig 兜底）。
-- **taskId 流向**：CEO runtime 建空壳 task 行（origin='agent'）→ 把 taskId 传给 `createContentAgent(taskId)` → commit_article 通过闭包拿到 taskId → 透传到 pipeline step 0。入口 B 不传 taskId，pipeline step 0 自建 origin='ipc' 行。
-- **task:artifact = 1:N**。一个 agent task 可连续产多个 artifact（一次对话写多篇不同类型文章）；反向关联在 `agent_artifacts.task_id`。
-- **状态写点统一走 `transitionArticle`**，禁止裸 UPDATE status / review_status 列。`draft:review` IPC 走 `transitionArticle(id, {reviewStatus}, {trigger:'manual_review', reviewer:'human'})`；`draft:update` 只更 content 不碰 status。`article:updateStatus` IPC 已退役。
-- **IPC task 状态一步到位**（running → completed/failed），不引入 CEO task 的 9 个中间态；靠 `last_action` 文本提供进度可见性。IPC 路径不发 `agentTask:event`（event 流只服务聊天框 CEO task 流式体验）。
-- **Tasks 面板混排**所有 task，不按 origin 区分（origin 字段给 T4 reaper 用）。
-- **mdDrivenRunner 已瘦身为单次生成函数**（`runMdDrivenSkill`，服务 title-generation）；tool_call 循环机制（toolCallLoop.ts / toolExecutors.ts / ranking skill 的 tools.md）已彻底删除。
-- **铺底座（T4 预留）**：`agent_tasks` 加了 `origin` / `parent_task_id` 列；agent 启动时只读扫项目未完成 task 注入 CEO context（`pendingTasksContext.buildPendingTasksPreamble`），**不自动恢复**——恢复归 T4。
-- **T4 recovery/retry/reaper 已落地（#124）**：三层分工——LangGraph `RetryPolicy`（node 级瞬时错误，配置拆 follow-up）+ Checkpointer（task 级崩溃恢复 seam）+ 自建 reaper（兜底 stuck）。`taskStateManager.transitionTask` 是 agent_tasks 状态机唯一入口（6 活跃流转态 + 转换图 + 事务）；`heartbeat` setInterval 30s touch `last_heartbeat_at`；`reaper` 按 origin 分流——IPC task（确定性）max_retry_count 内自动重派 pipeline，agent task（非确定性）直接标 failed 靠 pendingTasksContext + retry IPC 手动；scheduler 启动时 + 60s 兜底扫。`scanPendingInterrupts` threadId bug（#124 P0）已修。retry IPC 接成真重派。详见 `electron/services/agent/README.md`。
+- **ADR-0002 是设计权威**：[ADR-0002](docs/adr/0002-deepagents-replatform.md)（三层约束：状态地图 / SKILL.md / Zod 硬约束）。ADR-0001（确定性 pipeline）已被 supersede，仅作历史参考。
+- **#185 / Phase B5 已退役**：原 v1 ContentAgent 子 agent + `executeArticlePipeline` 8 步确定性 pipeline + `pipeline:run` / `article:generate(Ranking)` IPC 全链路均已删除。chat 消息统一走 `agentTask:run` → CEO runtime → deepagents 原生 task 工具 + subagent description 自主调度。
+- **v1 / v2 runtime 并存**：feature flag `GEO_AGENT_V2`（默认 off）切 v1 (`runDeepAgentTask`，含 knowledge/fact/review/publish 4 subagent) 与 v2 (`runCeoAgentV2Task`，含 article-writer 等 8 subagent + project-scoped thread + HITL_MAP)。
+- **task:artifact = 1:N**（不变量继承自 ADR-0001）：一个 agent task 可连续产多个 artifact；反向关联在 `agent_artifacts.task_id`。
+- **状态写点统一走 `transitionArticle` / `transitionTask`**，禁止裸 UPDATE status / review_status 列。
+- **Tasks 面板混排**所有 task，不按 origin 区分（origin 字段给 reaper 用：`'agent'` / `'ipc-button'` / `'resumed'` 走 agent 路径标 failed 靠 retry；`'ipc'` 老 pipeline task 随 pipeline 退役自然消亡）。
+- **T4 recovery/retry/reaper 已落地（#124）**：三层分工——LangGraph `RetryPolicy` + Checkpointer + 自建 reaper（兜底 stuck，统一标 failed 不自动重派）。retry IPC 走 agent runtime resume/fresh 重跑。详见 `electron/services/agent/README.md`。
 
-设计权威：[ADR-0001](docs/adr/0001-dual-path-article-pipeline-convergence.md) · spec #141 · wayfinder map #120。
+设计权威：[ADR-0002](docs/adr/0002-deepagents-replatform.md) · wayfinder map [#175](https://github.com/1caruszhang/jingshanai/issues/175) · 退役清单 [T4-resolution §2](docs/wayfinder/175/T4-resolution.md)。
 
 ## 开发约定
 
@@ -200,7 +193,7 @@ Single-context layout — `CONTEXT.md` at repo root + `docs/adr/` for architectu
 | ⚠️ 骨架 | Phase 1（仪表盘）、Phase 5（Hybrid Retrieval）、Phase 10（发布/可见性） |
 | ❌ 未实现 | Phase 11（反思学习）、Phase 12（测试/打包） |
 
-Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。**T2 双路径收敛（#141–#146）已落地**：聊天框 agent 与 Dashboard IPC 按钮收敛为同一个 `executeArticlePipeline` 的两个入口，共享 task 生命周期与 `transitionArticle` 状态机；ContentAgent 通过 `commit_article` 调 pipeline，IPC 路径自建 origin='ipc' task，两入口产出都落库且在任务面板混排可见。**T4 recovery/retry/reaper（#124）已落地**：三层分工（RetryPolicy/Checkpointer/reaper）+ transitionTask 状态机 + heartbeat + 按 origin 分流回收 + scanPendingInterrupts P0 修复 + retry IPC 接真重派。下一优先级为 Phase 10（发布计划与豆包可见性检测），其 Agent 侧暂停卡片（`publish.plan`）已在 Phase 9 runtime 中就绪，缺 publish_records 持久化与 VisibilityChecker 真实接入。
+Phase 6–9 已交付：企业资料 → 事实抽取与确认 → 问题池 → 信源发现 → 文章生成 → Claim/GEO 审核 → Agent-first Runtime 编排的最小闭环已跑通。**ADR-0002 + Phase B5（#175 / #185）已落地**：原 ADR-0001 确定性 pipeline + v1 ContentAgent 已退役，文章生成改由 CEO runtime（deepagents 原生 + 三层约束）+ article_writer subagent + commit_article HITL tool 承担；聊天框与按钮入口统一走 `agentTask:run`，origin-blind 共享 `transitionArticle` 状态机；feature flag `GEO_AGENT_V2` 切 v1/v2 runtime 并存过渡。**T4 recovery/retry/reaper（#124）已落地**：三层分工（RetryPolicy/Checkpointer/reaper）+ transitionTask 状态机 + heartbeat + 按 origin 分流回收（pipeline 退役后 origin='ipc' 分支自然消亡）+ retry IPC 统一走 agent runtime resume/fresh 重跑。下一优先级为 Phase C（审核链：claim_extractor + claim_reviewer + geo_reviewer）与 Phase D（发布/可见性链 + 老代码全清）。
 
 ## 注意事项
 

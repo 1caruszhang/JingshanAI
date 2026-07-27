@@ -11,7 +11,7 @@
  * 仍成立——状态机 + DB schema 对 v1/v2 无感。
  *
  * What each test verifies:
- *   1. The chat prompt produces a CEO task that dispatches content-agent
+ *   1. The chat prompt produces a CEO task that dispatches article-writer
  *      (subagent_dispatched event seen for this taskId).
  *   2. An article artifact lands in agent_artifacts with artifact_type
  *      matching an article kind and status='draft'.
@@ -88,7 +88,7 @@ async function runArticleTest(
   });
 
   // 3. Trigger the chat. The CEO must recognize article intent and route to
-  //    ContentAgent.commit_article({projectId, articleType}).
+  //    article-writer subagent → commit_article HITL tool ({projectId, articleType}).
   const taskId = await triggerChat(page, opts.prompt, projectId, queryDb);
 
   // 4. Wait for the article artifact. Triple-signal; throws on the #146 trap
