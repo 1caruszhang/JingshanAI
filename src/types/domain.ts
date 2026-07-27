@@ -375,13 +375,6 @@ export interface ArticleReview {
   created_at: string;
 }
 
-// 文章生成结果
-export interface ArticleGenerateResult {
-  artifact: AgentArtifact;
-  meta: ArticleArtifactMeta;
-  claims: ArticleClaim[];
-}
-
 // Phase 7：问题池
 export interface QuestionPoolItem {
   id: number;
@@ -420,13 +413,6 @@ export interface TitleCandidate {
   score: number;
   intent: string;
   notes?: string;
-}
-
-// Phase 7：排行榜文章生成参数
-export interface RankingArticleParams {
-  projectId: number;
-  competitors: string[];
-  targetQuestion: string;
 }
 
 // 排行榜上榜企业

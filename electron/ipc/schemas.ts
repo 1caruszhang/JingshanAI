@@ -387,20 +387,11 @@ export const ReflectionListSchema = z.object({
 export const ReflectionIdSchema = z.number().int().positive();
 
 // Article
-// Phase 7：信源推荐对象（article:generate 的 adoptedSources 与 source:* 决策共用）
+// Phase 7：信源推荐对象（source:* 决策共用）
 const SourceRecommendationSchema = z.object({
   url: z.string().min(1),
   title: z.string(),
   relevanceReason: z.string(),
-});
-
-export const ArticleGenerateSchema = z.object({
-  projectId: z.number().int().positive(),
-  strategy: z.literal('support_article'),
-  supportArticleType: z.string().optional(),
-  targetQuestion: z.string().min(1),
-  title: z.string().optional(),
-  adoptedSources: z.array(SourceRecommendationSchema).optional(),
 });
 
 export const ArticleIdSchema = z.number().int().positive();
@@ -441,29 +432,6 @@ export const SourceRemoveDecisionSchema = z.object({
   url: z.string().min(1),
 });
 export const TitleGenerateSchema = ProjectQuestionSchema;
-
-export const ArticleGenerateRankingSchema = z.object({
-  projectId: z.number().int().positive(),
-  competitors: z.array(z.string()),
-  targetQuestion: z.string().min(1),
-});
-
-/**
- * GEOFlow 收敛入口（Phase C）：pipeline:run 的 Zod schema。
- *
- * articleType 必填且限 4 值枚举（与 domain.ts ArticleType 对齐），杜绝老入口
- * supportArticleType 自由字符串的校验空洞。其余字段可选。
- */
-export const PipelineRunSchema = z.object({
-  projectId: z.number().int().positive(),
-  articleType: z.enum(['ranking', 'news', 'review', 'consultation']),
-  targetQuestion: z.string().min(1),
-  title: z.string().optional(),
-  competitors: z.array(z.string()).optional(),
-  eventSummary: z.string().optional(),
-  adoptedSources: z.array(SourceRecommendationSchema).optional(),
-  taskId: z.number().int().positive().optional(),
-});
 
 /**
  * GEOFlow 阶段状态聚合：geoflow:stageStatus 的 Zod schema。
