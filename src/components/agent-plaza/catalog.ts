@@ -7,8 +7,9 @@
  *   + CEO AGENT.md 的 intent→subagent 映射表（用于标 planned 状态）
  * - Skill 元数据：skills/<name>/SKILL.md 的 YAML frontmatter（name/description/
  *   risk_level/needsKb/capabilities）
- * - ownerAgent 归属：CEO AGENT.md L366-389 映射表 + ContentAgent/ReviewAgent 代码里
- *   callSkillLlm({skillDir}) 调用点反推
+ * - ownerAgent 归属：CEO AGENT.md L366-389 映射表 + article-writer / ReviewAgent 代码里
+ *   callSkillLlm({skillDir}) 调用点反推（#185 / Phase B5：v1 ContentAgent 已退役，
+ *   skill owner 改归 v2 article-writer）
  * - migrated 状态：mdDrivenRunner.ts 的 SKILL_DIR_TO_VALIDATE 表（只有 title-generation
  *   和 ranking-article-generation 为 true，其余 16 个声明了 route 但尚未接 md-driven runtime）
  *
@@ -65,10 +66,10 @@ export interface SkillCatalogEntry {
   capabilities: string[];
 }
 
-// ── Agent 清单（v1 5 ready + 2 planned + v2 article-writer planned = 8 条目）──
-// v2 subagent（ADR-0002）与 v1 并存：Phase A walking skeleton 不接管真实流量，
-// Phase B article 链路切换后 article-writer 转 ready，其余 v2 subagent 按 B/C/D 进度
-// 逐个补条目。T4 §2.1 退役清单——Phase B5 删 v1 时清理 catalog 旧条目。
+// ── Agent 清单（v1 4 ready + 2 planned + v2 article-writer ready = 7 条目）──
+// #185 / Phase B5：v1 ContentAgent 已退役——catalog 删 content-agent 条目，
+// 文章生成能力由 v2 article-writer subagent 承担（已转 ready）。其余 v1 subagent
+// （knowledge/fact/review/publish）按 Phase C/D 进度退役。
 
 export const AGENTS: AgentCatalogEntry[] = [
   {
@@ -125,47 +126,6 @@ export const AGENTS: AgentCatalogEntry[] = [
     status: 'ready',
   },
   {
-    id: 'content-agent',
-    nameZh: 'Content Agent',
-    nameEn: 'Content Agent',
-    roleZh: '文章生成与 GEO 优化',
-    roleEn: 'Article generation & GEO optimization',
-    description:
-      'ContentAgent — 文章生成与 GEO 优化子 agent。调用确定性 pipeline 生成 4 类文章（ranking/news/review/consultation），并负责标题生成与 GEO 优化。接收 CEO 派发的 content 领域任务，产出结构化文章与优化结果。',
-    tools: [
-      'commit_article',
-      'title_generate',
-      'geo_citation_write',
-      'geo_structured_write',
-      'geo_content_optimize',
-      'geo_sentiment_optimize',
-      'geo_multilingual_optimize',
-      'geo_local_optimize',
-    ],
-    // ContentAgent 通过 commit_article 触发 pipeline（内部跑 ranking 4 步子序列或单次生成），
-    // + 直接调用 7 个 GEO 优化 skill。排行榜 5 件套 + 3 类文章生成 skill 归这里。
-    skills: [
-      'title-generation',
-      'geo-citation-writer',
-      'geo-structured-writer',
-      'geo-content-optimizer',
-      'geo-sentiment-optimizer',
-      'geo-multilingual-optimizer',
-      'geo-local-optimizer',
-      'ranking-theme-selection',
-      'ranking-criteria-generation',
-      'ranking-reason-generation',
-      'ranking-article-planning',
-      'ranking-article-generation',
-      'news-article-generation',
-      'review-article-generation',
-      'consultation-article-generation',
-    ],
-    permissionsRead: ['projects', 'enterprise_facts', 'question_pools', 'source_decisions', 'knowledge_entries', 'articles'],
-    permissionsWrite: ['articles', 'article_claims', 'ranking_article_items'],
-    status: 'ready',
-  },
-  {
     id: 'review-agent',
     nameZh: 'Review Agent',
     nameEn: 'Review Agent',
@@ -209,10 +169,10 @@ export const AGENTS: AgentCatalogEntry[] = [
   },
   // ── v2 subagents（ADR-0002 / T2 §3 重设计，Phase B5 起逐步 ready）──────────────
   //
-  // v2 subagent 与 v1 5 个 subagent 并存于 catalog（T4 §2.1 退役清单——Phase B5
-  // 删 v1 时一并清理 catalog 旧条目）。v2 条目 status='planned'——Phase A walking
-  // skeleton 不接管真实流量，Phase B article 链路切换后 article-writer 先转 ready，
-  // 其余 v2 subagent 按 Phase B/C/D 进度逐个转 ready。
+  // #185 / Phase B5：article-writer 转 ready（v1 ContentAgent 已退役，文章生成
+  // 链路切到 v2 article-writer + commit_article HITL tool）。其余 v2 subagent
+  // （fact_extractor / question_generator / source_discoverer / claim_extractor /
+  // claim_reviewer / geo_reviewer / visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
   {
     id: 'article-writer',
     nameZh: 'Article Writer Agent',
@@ -238,7 +198,7 @@ export const AGENTS: AgentCatalogEntry[] = [
     ],
     permissionsRead: ['enterprise_facts', 'knowledge_entries', 'projects'],
     permissionsWrite: [],
-    status: 'planned',
+    status: 'ready',
   },
 ];
 
@@ -249,7 +209,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'title-generation',
     name: 'title-generation',
     description: '基于目标问题和企业事实，生成 3-5 个面向生成式引擎的 GEO 标题候选，并给出评分和意图标注。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: true,
@@ -260,7 +220,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'ranking-article-generation',
     description:
       '基于排行榜主题、入选理由与 Evidence Pack，生成完整的 GEO 排行榜文章（含 Markdown 正文与入选企业列表），目标企业排名须在第 2-5 位。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: true,
@@ -271,7 +231,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'ranking-theme-selection',
     description:
       '根据项目名称、目标问题和企业事实，确定排行榜主题、上榜企业数量（2-10）与核心评选维度方向，为后续确定性子序列提供主题与维度骨架。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -281,7 +241,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'ranking-criteria-generation',
     name: 'ranking-criteria-generation',
     description: '为给定排行榜主题生成客观、可量化的评选标准列表（3-6 个维度，含名称、权重和描述），对齐 6 维度框架。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -292,7 +252,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'ranking-reason-generation',
     description:
       '根据排行榜主题、评选标准和企业事实，为各参与企业生成排名、评分与入选理由（目标企业排第 2–5 位，评分遵守梯度约束）。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -302,7 +262,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'ranking-article-planning',
     name: 'ranking-article-planning',
     description: '基于已生成的排行榜入选数据，规划排行榜文章的 Markdown 大纲与章节结构。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -313,7 +273,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'news-article-generation',
     description:
       '基于 Evidence Pack 与项目品牌配置，生成倒金字塔结构的本地生活服务新闻稿（导语 5W1H + 主体递进 + 结尾愿景），合规优先、数据可溯。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -324,7 +284,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'review-article-generation',
     description:
       '基于 Evidence Pack 与项目品牌配置，生成测评类详情页文案（品牌定位 + 服务亮点 + 服务范围 + 流程 + 地址电话 + 价格梯度）。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -335,7 +295,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'consultation-article-generation',
     description:
       '基于 Evidence Pack 与项目品牌配置，生成咨询类 GEO 文章（痛点场景化开场 → 避坑/品牌价值/误区 → 清单 → 收尾），80% 干货 + 20% 品牌露出。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: true,
     migrated: false,
@@ -346,7 +306,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-citation-writer',
     description:
       '撰写 AI 高引用格式的内容资产，覆盖定义文章、FAQ 页面、对比指南、操作教程与原创数据统计，提升内容在 ChatGPT、Perplexity 等 AI 平台中的被引用率。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -357,7 +317,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-structured-writer',
     description:
       '重构非结构化文本为 AI 可引用的结构化内容，按六层结构栈补齐直接回答开头、H2/H3 标题、定义块、对比表格与 FAQ 块。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -368,7 +328,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-content-optimizer',
     description:
       '审计并优化现有内容以最大化其在 ChatGPT、Perplexity、Gemini 等 AI 平台的被引用率，输出引用就绪度评分、问题清单与结构化改写建议。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -378,7 +338,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'geo-sentiment-optimizer',
     name: 'geo-sentiment-optimizer',
     description: '审计并优化品牌内容中的情感信号，识别负向风险与缺失的正向信号，改善 AI 平台对品牌的刻画与情感倾向。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -389,7 +349,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-multilingual-optimizer',
     description:
       '适配 GEO 内容从源语言到多语言多市场，统一术语映射、页面结构与结构化数据等 AI 信号，确保不同语言的 AI 回答一致引用同一品牌与页面。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -400,7 +360,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-local-optimizer',
     description:
       '制定本地商户的 AI 本地搜索 GEO 优化方案，统筹门店页面、地图列表、评论问答与结构化数据，让 AI 答案准确理解并安全引用门店信息。',
-    ownerAgent: 'content-agent',
+    ownerAgent: 'article-writer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,

@@ -2,11 +2,16 @@
  * #147 / T2-verify: end-to-end verification of the T2 dual-path convergence.
  *
  * Four tests, one per article type (ranking / news / review / consultation),
- * each driving the FULL chat-box → CEO → ContentAgent.commit_article →
- * executeArticlePipeline → 落库 chain against a real Electron app + real LLM.
+ * each driving the FULL chat-box → CEO → commit_article HITL tool →
+ * 落库 chain against a real Electron app + real LLM.
+ *
+ * #185 / Phase B5：原 v1 ContentAgent + executeArticlePipeline 链已退役。
+ * 当前链路：CEO runtime → article_writer subagent（v2，ADR-0002）→
+ * commit_article HITL tool 落盘。本 spec 的 e2e 断言（DB 行 + UI 可见性）
+ * 仍成立——状态机 + DB schema 对 v1/v2 无感。
  *
  * What each test verifies:
- *   1. The chat prompt produces a CEO task that dispatches content-agent
+ *   1. The chat prompt produces a CEO task that dispatches article-writer
  *      (subagent_dispatched event seen for this taskId).
  *   2. An article artifact lands in agent_artifacts with artifact_type
  *      matching an article kind and status='draft'.
@@ -83,7 +88,7 @@ async function runArticleTest(
   });
 
   // 3. Trigger the chat. The CEO must recognize article intent and route to
-  //    ContentAgent.commit_article({projectId, articleType}).
+  //    article-writer subagent → commit_article HITL tool ({projectId, articleType}).
   const taskId = await triggerChat(page, opts.prompt, projectId, queryDb);
 
   // 4. Wait for the article artifact. Triple-signal; throws on the #146 trap

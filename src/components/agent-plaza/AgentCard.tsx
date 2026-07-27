@@ -31,7 +31,7 @@ const ACCENT: Record<string, {bar: string; text: string; chip: string}> = {
     text: 'text-cyan-600 dark:text-cyan-400',
     chip: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20',
   },
-  'content-agent': {
+  'article-writer': {
     bar: 'bg-emerald-500',
     text: 'text-emerald-600 dark:text-emerald-400',
     chip: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
@@ -63,7 +63,7 @@ const ICON: Record<string, React.ComponentType<{className?: string}>> = {
   ceo: Bot,
   'knowledge-agent': Database,
   'fact-agent': HelpCircle,
-  'content-agent': FileText,
+  'article-writer': FileText,
   'review-agent': ShieldCheck,
   'publish-agent': Globe,
   'general-purpose-agent': Sparkles,

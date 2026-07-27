@@ -9,11 +9,8 @@ import {
   AgentTaskInterruptRespondSchema,
   AgentTaskRunSchema,
   AppPathSchema,
-  ArticleGenerateRankingSchema,
-  ArticleGenerateSchema,
   ArticleIdSchema,
   ArticleUpdateContentSchema,
-  PipelineRunSchema,
   GeoflowStageStatusSchema,
   AssistantHistorySchema,
   AssistantQueueListSchema,
@@ -110,8 +107,6 @@ import {
   getPendingReviewSession,
 } from '../services/facts/pendingFactReviewService.ts';
 import {listFacts} from '../services/facts/factRepository.ts';
-import {generateArticle, generateRankingArticleEntry} from '../services/article/articleGenerationService.ts';
-import {executeArticlePipeline} from '../services/article/articlePipelineService.ts';
 import {getStageStatuses} from '../services/geoflow/stageStatusService.ts';
 import {reviewClaims} from '../services/article/claimReviewService.ts';
 import {reviewGeo} from '../services/article/geoReviewService.ts';
@@ -713,10 +708,15 @@ export function registerIpcHandlers() {
   createHandler('agentTask:retry', async (id) => {
     const validated = AgentTaskIdSchema.parse(id);
     // #124/T4: retry 接成真重派（之前是装饰按钮——只写 retrying 状态从不重派）。
-    // 走 transitionTask 状态机入口 + incrementAttemptCount，按 origin 分流重派。
-    // 与 reaper 共享 redispatchIpcTask 逻辑（reaper.ts）。
+    // 走 transitionTask 状态机入口 + incrementAttemptCount，统一走 agent runtime
+    // resume（thread state 有 pending interrupt）或 fresh 重跑（无 interrupt）。
+    //
+    // #185 / Phase B5：原 origin='ipc' 分支（调 reaper.redispatchIpcTask 重派确定性
+    // pipeline）随 executeArticlePipeline 退役一并删除。老的 origin='ipc' task 行
+    // 已无活跃产生路径（pipeline:run handler 已删），残留行重试时直接走 agent
+    // runtime——若 user_goal 缺失或非法，agent runtime 会自然失败，状态机兜底标
+    // failed。这与「pipeline 退役后 origin='ipc' 自然消亡」（T4 §1.2）的语义一致。
     const {transitionTask, incrementAttemptCount, markTaskFailed} = await import('../services/agent/taskStateManager.ts');
-    const {rebuildPipelineInput, redispatchIpcTask} = await import('../services/agent/reaper.ts');
     const {hasPendingInterrupt} = await import('../services/agent/checkpointer.ts');
     const {runDeepAgentTask} = await import('../services/agent/geoAgentDeepAgentRuntime.ts');
 
@@ -735,32 +735,24 @@ export function registerIpcHandlers() {
       throw new Error(`agentTask:retry: task ${validated} 不存在`);
     }
 
-    // fire-and-forget——IPC 立即返回，重派在后台跑
-    if (task.origin === 'ipc') {
-      const input = rebuildPipelineInput(validated, db);
-      if (input) {
-        void redispatchIpcTask(input);
-      } else {
-        markTaskFailed(validated, 'retry 无法重建 pipeline input', 'manual_retry');
-      }
-    } else {
-      // agent / resumed origin：带 thread state resume（若有 pending interrupt）否则 fresh 重跑
-      // 不传 resumeValue 时 graph 从当前 checkpoint 续（可能 re-trigger interrupt）；
-      // 无 pending interrupt 则视为 fresh 重跑（用原 user_goal 作为新输入）。
-      const threadId = `task-${validated}`;
-      const isResume = hasPendingInterrupt(threadId);
-      void runDeepAgentTask(
-        task.user_goal,
-        {
-          taskId: validated,
-          projectId: task.project_id ?? undefined,
-          resumeValue: isResume ? {} : undefined,
-          mainWindow,
-        },
-      ).catch((err) => {
-        console.error(`[agentTask:retry] runDeepAgentTask 失败 task ${validated}:`, err);
-      });
-    }
+    // fire-and-forget——IPC 立即返回，重派在后台跑。
+    // agent / ipc-button / resumed / 老 ipc origin：统一带 thread state resume
+    // （若有 pending interrupt）否则 fresh 重跑。不传 resumeValue 时 graph 从当前
+    // checkpoint 续（可能 re-trigger interrupt）；无 pending interrupt 则视为
+    // fresh 重跑（用原 user_goal 作为新输入）。
+    const threadId = `task-${validated}`;
+    const isResume = hasPendingInterrupt(threadId);
+    void runDeepAgentTask(
+      task.user_goal,
+      {
+        taskId: validated,
+        projectId: task.project_id ?? undefined,
+        resumeValue: isResume ? {} : undefined,
+        mainWindow,
+      },
+    ).catch((err) => {
+      console.error(`[agentTask:retry] runDeepAgentTask 失败 task ${validated}:`, err);
+    });
   });
 
   createHandler('agentTask:timeline', (id) => {
@@ -1113,20 +1105,6 @@ export function registerIpcHandlers() {
   });
 
   // 文章生成
-  createHandler('article:generate', async (params) => {
-    const validated = ArticleGenerateSchema.parse(params);
-    return generateArticle({
-      projectId: validated.projectId,
-      strategy: validated.strategy,
-      supportArticleType: validated.supportArticleType as
-        | 'enterprise_profile'
-        | undefined,
-      targetQuestion: validated.targetQuestion,
-      title: validated.title,
-      adoptedSources: validated.adoptedSources as SourceRecommendation[] | undefined,
-    });
-  });
-
   createHandler('article:list', (projectId) => {
     const validated = ArticleIdSchema.parse(projectId);
     return listArticlesByProject(validated);
@@ -1233,32 +1211,6 @@ export function registerIpcHandlers() {
     }
     const data = result.data as {titles: Array<{titleText: string; score: number; intent: string; notes?: string}>};
     return data.titles as TitleCandidate[];
-  });
-
-  createHandler('article:generateRanking', async (params) => {
-    const validated = ArticleGenerateRankingSchema.parse(params);
-    return generateRankingArticleEntry({
-      projectId: validated.projectId,
-      competitors: validated.competitors,
-      targetQuestion: validated.targetQuestion,
-    });
-  });
-
-  // GEOFlow 收敛入口（Phase C）：统一确定性 pipeline。
-  // 聊天框（轻意图分类命中）+ Dashboard 按钮都走这里。老 article:generate /
-  // article:generateRanking 保留不删，标 @deprecated。
-  createHandler('pipeline:run', async (params) => {
-    const validated = PipelineRunSchema.parse(params);
-    return executeArticlePipeline({
-      projectId: validated.projectId,
-      articleType: validated.articleType,
-      targetQuestion: validated.targetQuestion,
-      title: validated.title,
-      competitors: validated.competitors,
-      eventSummary: validated.eventSummary,
-      adoptedSources: validated.adoptedSources as SourceRecommendation[] | undefined,
-      taskId: validated.taskId,
-    });
   });
 
   // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。

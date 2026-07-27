@@ -7,9 +7,11 @@
  * 三层分工里 reaper 的前置依赖：RetryPolicy 处理 node 级瞬时错误、Checkpointer
  * 处理 task 级崩溃恢复（thread state）、heartbeat + reaper 兜底 stuck 检测。
  *
- * 接入点（两处）：
+ * 接入点：
  *   - geoAgentDeepAgentRuntime.runDeepAgentTask — 包裹整个 stream 循环
- *   - articlePipelineService.executeArticlePipeline — 包裹 step 4 起的后半段
+ *
+ * #185 / Phase B5：原 articlePipelineService.executeArticlePipeline 接入点
+ * 已退役（pipeline 删除）。v1/v2 agent runtime 是当前唯一 heartbeat 消费者。
  *
  * 单进程 Electron 长 lifecycle，clearInterval 清理是关键——runWithHeartbeat 强制
  * 在 finally 清，漏清会导致 phantom interval。
@@ -71,10 +73,10 @@ export function startHeartbeat(
  * 包裹模式：启动 heartbeat → await fn → finally clearInterval。
  *
  * 无论 fn 成功或抛错都清 heartbeat，杜绝 phantom interval。
- * 适用于确定性 pipeline（executeArticlePipeline）等"有明确终点的任务"。
+ * 适用于 agent runtime 等"有明确终点的任务"。
  *
  * @example
- * const result = await runWithHeartbeat(taskId, () => runLongPipeline(input));
+ * const result = await runWithHeartbeat(taskId, () => runDeepAgentTask(goal));
  */
 export async function runWithHeartbeat<T>(
   taskId: number,

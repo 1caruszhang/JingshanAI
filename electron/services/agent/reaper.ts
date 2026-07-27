@@ -24,8 +24,9 @@
  * 「每次刷新都生成一篇文档」即此问题。
  *
  * 新策略：reaper 只负责清理——所有 stuck task 统一 markTaskFailed(→'failed') +
- * 终态化关联 artifact。恢复交由用户手动点 retry IPC（retry 路径仍复用本模块
- * 的 rebuildPipelineInput + redispatchIpcTask，但只在用户显式触发时调用）。
+ * 终态化关联 artifact。恢复交由用户手动点 retry IPC（#185 / Phase B5 起 retry
+ * 统一走 agent runtime resume/fresh 重跑，不再重派确定性 pipeline——pipeline
+ * 已退役，原 rebuildPipelineInput / redispatchIpcTask 函数已删除）。
  *
  * 另外 reapOrphanGeneratingArtifacts 清理孤儿 generating artifact（进程崩溃/
  * 手动关闭等场景下 pipeline catch 没机会执行，artifact 卡在 'generating'）。
@@ -295,90 +296,7 @@ export function reapOrphanGeneratingArtifacts(db: Db = getDb()): number {
 /**
  * 从 article_artifacts_meta 重建 ExecuteArticlePipelineInput。
  *
- * meta 存 target_question + article_strategy_type + support_article_type：
- *   - strategy='ranking_article' → articleType='ranking'
- *   - 其他 → articleType=supportArticleType（news/review/consultation）
- *
- * 缺字段 / 无 meta → 返回 null（调用方降级 failed）。
- *
- * 注：本函数返回的 input 不含可选字段（title/competitors/eventSummary/adoptedSources），
- * 这些字段在原始 pipeline 调用中可能由用户填入，reaper 重建时不冒险猜——
- * 让 pipeline 用默认 fallback。
+ * #185 / Phase B5：退役——pipeline 删除后无重派路径，本函数连同
+ * redispatchIpcTask 一并删除。原 retry IPC handler 的 origin='ipc' 分支
+ * 已合并到 agent runtime resume 路径（handlers.ts agentTask:retry）。
  */
-export function rebuildPipelineInput(
-  taskId: number,
-  db: Db,
-): {projectId: number; articleType: 'ranking' | 'news' | 'review' | 'consultation'; targetQuestion: string} | null {
-  try {
-    const row = db
-      .prepare(
-        `SELECT
-           t.project_id AS projectId,
-           m.target_question AS targetQuestion,
-           m.article_strategy_type AS strategy,
-           m.support_article_type AS supportArticleType
-         FROM agent_tasks t
-         LEFT JOIN agent_artifacts a ON a.task_id = t.id AND a.artifact_type = 'article'
-         LEFT JOIN article_artifacts_meta m ON m.artifact_id = a.id
-         WHERE t.id = ?
-         ORDER BY a.id DESC
-         LIMIT 1`,
-      )
-      .get(taskId) as {
-        projectId: number | null;
-        targetQuestion: string | null;
-        strategy: string | null;
-        supportArticleType: string | null;
-      } | undefined;
-
-    if (!row || row.projectId === null || !row.targetQuestion || !row.strategy) {
-      return null;
-    }
-
-    let articleType: 'ranking' | 'news' | 'review' | 'consultation';
-    if (row.strategy === 'ranking_article') {
-      articleType = 'ranking';
-    } else if (
-      row.supportArticleType === 'news' ||
-      row.supportArticleType === 'review' ||
-      row.supportArticleType === 'consultation'
-    ) {
-      articleType = row.supportArticleType;
-    } else {
-      // support_article_type 缺或非法 → 无法确定具体类型，不冒险重派
-      return null;
-    }
-
-    return {
-      projectId: row.projectId,
-      articleType,
-      targetQuestion: row.targetQuestion,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * IPC task 重派——抽出来供 reaper 和 retry IPC 共享。
- *
- * fire-and-forget：调用方不 await。pipeline 内部会重新 heartbeat + 写终态。
- * 故意不传 taskId——reaper 已标旧 task 为 retrying + 终态化旧 artifact，
- * 重派应走"自建新 task"路径（origin='ipc'），与首次调用语义一致。
- *
- * 避免循环依赖：本模块不直接 import articlePipelineService（pipeline import
- * 了 taskStateManager 会形成环），用动态 import。
- */
-export async function redispatchIpcTask(
-  input: {projectId: number; articleType: 'ranking' | 'news' | 'review' | 'consultation'; targetQuestion: string},
-): Promise<void> {
-  const {executeArticlePipeline} = await import('../article/articlePipelineService.ts');
-  void executeArticlePipeline({
-    projectId: input.projectId,
-    articleType: input.articleType,
-    targetQuestion: input.targetQuestion,
-    // 不传 taskId：让 pipeline 自建新 task（origin='ipc'）
-  }).catch((err) => {
-    console.error(`[reaper] redispatchIpcTask 失败（projectId=${input.projectId}, type=${input.articleType}）：`, err);
-  });
-}

@@ -4,8 +4,10 @@
  * #125/T5-impl: PublishAgent 子 agent 工厂——CEO 第 5 个子 agent。
  *
  * 发布链路三处断点之一：PublishAgent 不存在（runtime 注释「后续」）。
- * 本模块对齐 knowledgeAgent.ts:107 形态 + contentAgent.ts:693 的 taskId 闭包注入
+ * 本模块对齐 knowledgeAgent.ts:107 形态 + 原 contentAgent.ts 的 taskId 闭包注入
  * 范式（task:publish = 1:N，与 task:artifact 同构）。
+ *
+ * #185 / Phase B5：contentAgent 已退役，本范式说明保留作历史参考。
  *
  * 持有 2 工具：
  * - publish_plan：制定发布计划（INSERT pending publish_records + 关联 task），

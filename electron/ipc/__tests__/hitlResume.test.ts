@@ -20,6 +20,7 @@ import {
   buildLangchainResumeValue,
   extractActionRequestIds,
 } from '../hitlResume.ts';
+import type {LangchainInterruptValue} from '../hitlResume.ts';
 import type {InterruptDecisionV2} from '@/types/domain';
 
 // ── parseLastInterrupt ──────────────────────────────────────────────────────
@@ -183,5 +184,173 @@ describe('#182 extractActionRequestIds', () => {
 
   it('interrupt 为 null 时返回空数组', () => {
     assert.deepEqual(extractActionRequestIds(null, 1), []);
+  });
+});
+
+// ── Scenario 6 (#186 / ADR-0002 不变量 6 / T3 §3.1) ───────────────────────────
+//
+// HITL resume 顺序匹配的完整契约验证：触发含 N 个 actionRequests 的 interrupt →
+// 用户 decisions 按 i 索引顺序匹配 actionRequests[i] → 适配层
+// buildLangchainResumeValue 翻译为 langchain `{type, message?, editedAction?}` 后
+// 顺序正确（type/name/args 各字段都按 i 对齐）。
+//
+// 与 #182 describe 的区别：#182 锁的是「单条 decision 翻译正确性」（单元粒度），
+// 本 Scenario 锁的是「N≥2 多 actionRequests 端到端顺序匹配」（集成粒度）——
+// 覆盖 T3 §3.1 字面「触发含 2 个 actionRequests 的 interrupt → decisions 顺序匹配」
+// + 端到端 parseLastInterrupt → buildLangchainResumeValue → extractActionRequestIds
+// 三函数协同（模拟 agentTask:respondInterrupt handler 的链路，但不触 DB / mainWindow）。
+//
+// 见 docs/wayfinder/175/T3-resolution.md §3.1 Scenario 6 + T4-resolution.md §4.2。
+
+describe('Scenario 6 (#186)：HITL 多 actionRequests → decisions 顺序匹配', () => {
+  it('2 个 actionRequests（commit_article + review_fact）+ 2 decisions（approve + reject）→ 顺序匹配', () => {
+    // 模拟 HITL tool 调用 commit_article 与 review_fact 同时被中间件中断（批量审核场景）
+    const interrupt: LangchainInterruptValue = {
+      actionRequests: [
+        {id: 'tc_commit_1', name: 'commit_article', args: {projectId: 7, articleType: 'ranking'}},
+        {id: 'tc_review_1', name: 'review_fact', args: {factId: 42, decision: 'confirmed'}},
+      ],
+      reviewConfigs: [
+        {description: '为项目 7 创建 ranking 文章', allowedDecisions: ['approve', 'reject', 'edit']},
+        {description: '确认事实 #42', allowedDecisions: ['approve', 'reject']},
+      ],
+    };
+
+    // 用户对 commit_article approve、对 review_fact reject（带 note）
+    const decisions: InterruptDecisionV2[] = [
+      {type: 'approve'},
+      {type: 'reject', note: '事实有误，需重新核查'},
+    ];
+
+    const result = buildLangchainResumeValue(decisions, interrupt);
+
+    // 长度对齐
+    assert.equal(result.decisions.length, 2, 'decisions 应与 actionRequests 等长');
+    // 顺序匹配：[0]=approve commit_article / [1]=reject review_fact
+    assert.deepEqual(result.decisions[0], {type: 'approve'}, 'decision[0] → approve commit_article');
+    assert.equal(result.decisions[1]?.type, 'reject', 'decision[1] → reject review_fact');
+    assert.equal(result.decisions[1]?.message, '事实有误，需重新核查', 'reject 的 note → message');
+  });
+
+  it('3 个 actionRequests + 混合 decisions（edit/approve/reject）→ editedAction.name 来自 actionRequests[i].name', () => {
+    const interrupt = {
+      actionRequests: [
+        {id: 'tc_1', name: 'commit_article', args: {projectId: 7, articleType: 'ranking'}},
+        {id: 'tc_2', name: 'select_question', args: {questionIds: [1, 2, 3]}},
+        {id: 'tc_3', name: 'execute_publish', args: {artifactId: 100, channels: [{name: '公众号'}]}},
+      ],
+    };
+
+    // 用户改 commit_article 类型 + approve select_question + reject execute_publish
+    const decisions: InterruptDecisionV2[] = [
+      {type: 'edit', editedArgs: {projectId: 7, articleType: 'news'}},
+      {type: 'approve'},
+      {type: 'reject', note: '发布渠道不完整'},
+    ];
+
+    const result = buildLangchainResumeValue(decisions, interrupt);
+
+    assert.equal(result.decisions.length, 3);
+    // edit：name 来自 actionRequests[0].name，args 用 editedArgs
+    assert.equal(result.decisions[0]?.type, 'edit');
+    assert.equal(result.decisions[0]?.editedAction?.name, 'commit_article', 'editedAction.name 顺序匹配 actionRequests[0]');
+    assert.deepEqual(
+      result.decisions[0]?.editedAction?.args,
+      {projectId: 7, articleType: 'news'},
+      'editedAction.args 用 editedArgs 替换（非 actionRequests[0].args）',
+    );
+    // approve
+    assert.deepEqual(result.decisions[1], {type: 'approve'});
+    // reject
+    assert.equal(result.decisions[2]?.type, 'reject');
+    assert.equal(result.decisions[2]?.message, '发布渠道不完整');
+  });
+
+  it('端到端：interrupt_data_json JSON 序列化 → parseLastInterrupt → buildLangchainResumeValue 链路', () => {
+    // 模拟 agent_tasks.interrupt_data_json 列里存的真实形态：
+    // JSON.stringify(interrupts.map(i => i.value))——一个数组，每元素是 interrupt value
+    const interruptValue = {
+      actionRequests: [
+        {id: 'tc_real_id_a', name: 'commit_article', args: {projectId: 9, articleType: 'news'}},
+        {id: 'tc_real_id_b', name: 'adopt_source', args: {sourceDecisionId: 5, adopted: true}},
+      ],
+      reviewConfigs: [
+        {description: '为项目 9 创建 news 文章'},
+        {description: '采纳信源 #5'},
+      ],
+    };
+    const interruptDataJson = JSON.stringify([interruptValue]);
+
+    // 端到端：parse → build
+    const parsed = parseLastInterrupt(interruptDataJson);
+    assert.ok(parsed !== null, 'parseLastInterrupt 应成功解析');
+    assert.equal(parsed?.actionRequests?.length, 2);
+
+    const decisions: InterruptDecisionV2[] = [
+      {type: 'approve'},
+      {type: 'reject', note: '信源不够权威'},
+    ];
+    const result = buildLangchainResumeValue(decisions, parsed);
+
+    assert.equal(result.decisions.length, 2);
+    assert.equal(result.decisions[0]?.type, 'approve');
+    assert.equal(result.decisions[1]?.type, 'reject');
+    assert.equal(result.decisions[1]?.message, '信源不够权威');
+  });
+
+  it('顺序错位回归：edit 的 editedAction.name 必须取 actionRequests[i].name（而非 decisions[i] 自填）', () => {
+    // 关键回归点（T3 §1.3 + #186 Scenario 6）：UI 不传 name，name 必须由适配层
+    // 按 i 索引从 actionRequests[i].name 拿。这是「顺序匹配」契约的核心——
+    // 用户只关心"改/通过/拒"，工具名映射由适配层负责。
+    const interrupt = {
+      actionRequests: [
+        {id: 'tc_first', name: 'select_question', args: {questionIds: [10, 20]}},
+        {id: 'tc_second', name: 'commit_article', args: {projectId: 3, articleType: 'ranking'}},
+      ],
+    };
+
+    // decision[0]=edit 不传 name——适配层必须用 actionRequests[0].name='select_question'
+    const decisions: InterruptDecisionV2[] = [
+      {type: 'edit', editedArgs: {questionIds: [10]}}, // 改 select_question 只留 1 条
+      {type: 'approve'},
+    ];
+
+    const result = buildLangchainResumeValue(decisions, interrupt);
+
+    assert.equal(result.decisions[0]?.type, 'edit');
+    assert.equal(
+      result.decisions[0]?.editedAction?.name,
+      'select_question',
+      'editedAction.name 必须是 actionRequests[0].name（不是 commit_article）',
+    );
+    assert.deepEqual(
+      result.decisions[0]?.editedAction?.args,
+      {questionIds: [10]},
+      'editedAction.args 用 editedArgs',
+    );
+    // decision[1]=approve commit_article——i=1 顺序匹配
+    assert.deepEqual(result.decisions[1], {type: 'approve'});
+  });
+
+  it('actionRequests[i] 越界（decisions 比 actionRequests 长）→ edit 兜底 name="unknown"', () => {
+    // 容错策略（T3 §1.3）：decisions 长度 > actionRequests 时，多出的 decision
+    // 无法做 edit 翻译——兜底 name="unknown"+空/editedArgs。approve/reject 不受影响。
+    const interrupt = {
+      actionRequests: [{id: 'only', name: 'commit_article'}],
+    };
+    const decisions: InterruptDecisionV2[] = [
+      {type: 'approve'},
+      {type: 'edit', editedArgs: {x: 1}}, // 第 2 条无对应 actionRequest
+      {type: 'reject', note: '多拒一条'},
+    ];
+
+    const result = buildLangchainResumeValue(decisions, interrupt);
+
+    assert.equal(result.decisions.length, 3);
+    assert.deepEqual(result.decisions[0], {type: 'approve'});
+    assert.equal(result.decisions[1]?.editedAction?.name, 'unknown', '越界 edit 兜底 name=unknown');
+    assert.deepEqual(result.decisions[1]?.editedAction?.args, {x: 1});
+    assert.equal(result.decisions[2]?.type, 'reject');
+    assert.equal(result.decisions[2]?.message, '多拒一条');
   });
 });

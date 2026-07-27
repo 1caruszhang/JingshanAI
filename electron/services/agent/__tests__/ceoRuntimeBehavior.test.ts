@@ -228,12 +228,16 @@ describe('#165/T4 CEO runtime 外部行为 — 拥抱 deepagents 原生架构不
     // 结构性断言：subagents 数组非空意味着 deepagents 会注入 task 工具，
     // CEO 在 LLM 驱动下可通过它派发任意子 agent。结合不变量 #2（无 intent_router）
     // 和 #3（文件工具排除），CEO 的调度路径只能是"原生 task + 子 agent description 自主"。
+    //
+    // #185 / Phase B5：ContentAgent 退役后 v1 subagents 数组从 5 降到 4
+    // （knowledge / fact / review / publish）。文章生成职责由 v2 article_writer
+    // subagent 承担（ADR-0002），v1 runtime 下 CEO 直调 commit_article HITL tool。
     await runDeepAgentTask('查我的项目', {model: INJECTED_MODEL});
 
     const last = factory.calls[factory.calls.length - 1]!;
     assert.ok(
-      Array.isArray(last.subagents) && last.subagents.length >= 5,
-      `subagents 应配置至少 5 个子 agent（实际 ${Array.isArray(last.subagents) ? last.subagents.length : 'non-array'}）`,
+      Array.isArray(last.subagents) && last.subagents.length >= 4,
+      `subagents 应配置至少 4 个子 agent（实际 ${Array.isArray(last.subagents) ? last.subagents.length : 'non-array'}）`,
     );
   });
 

@@ -141,7 +141,7 @@ function checkArtifactExists(artifactId: number): PreconditionResult {
       ok: false,
       error: 'precondition_failed',
       suggestion:
-        '文章 artifact 不存在。请先由 ContentAgent 生成文章，再派发审核任务',
+        '文章 artifact 不存在。请先由 CEO 调 commit_article 生成文章，再派发审核任务',
     };
   }
   return {ok: true, projectId: artifact.project_id};

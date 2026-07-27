@@ -9,7 +9,6 @@ import {getDb} from '../../db/connection.ts';
 import {loadPrompt, loadSoulAndRule} from '../../prompts/loader.ts';
 import {generateQuestions} from '../article/questionPoolService.ts';
 import {discoverSources} from '../article/sourceDiscoveryService.ts';
-import {generateArticle} from '../article/articleGenerationService.ts';
 import {reviewClaims} from '../article/claimReviewService.ts';
 import {reviewGeo} from '../article/geoReviewService.ts';
 import {extractFacts} from '../facts/factExtractionService.ts';
@@ -155,28 +154,6 @@ export async function executeSourceDiscover(
 ): Promise<string> {
   const sources = await discoverSources(args.projectId!, args.targetQuestion!);
   return JSON.stringify(sources, null, 2);
-}
-
-async function executeArticleGenerate(
-  args: SkillExecutorArgs,
-): Promise<string> {
-  const result = await generateArticle({
-    projectId: args.projectId!,
-    strategy: args.strategy!,
-    supportArticleType: args.supportArticleType,
-    targetQuestion: args.targetQuestion!,
-    title: args.title,
-  });
-  return JSON.stringify(
-    {
-      artifactId: result.artifact.id,
-      title: result.artifact.title,
-      status: result.artifact.status,
-      claimsCount: result.claims.length,
-    },
-    null,
-    2,
-  );
 }
 
 export async function executeFactExtract(

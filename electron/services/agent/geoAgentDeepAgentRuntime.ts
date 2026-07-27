@@ -63,7 +63,6 @@ import {
 } from './ceoTools.ts';
 import {createKnowledgeAgent} from './knowledgeAgent.ts';
 import {createFactAgent} from './factAgent.ts';
-import {createContentAgent} from './contentAgent.ts';
 import {createReviewAgent} from './reviewAgent.ts';
 import {createPublishAgent} from './publishAgent.ts';
 import {buildPendingTasksPreamble} from './pendingTasksContext.ts';
@@ -232,9 +231,10 @@ export interface RunDeepAgentTaskOptions {
  *
  * 仍写入 agent_tasks 表以保持与 Renderer 的契约兼容。
  *
- * @deprecated Phase C：聊天框 article 意图已改走 pipeline:run（确定性 pipeline），
- * 不再经此函数。本函数仍服务于 qa/query 意图（暂未瘦身），待 Phase D 评估是否
- * 完全退役或改造为轻量 chat 路径。
+ * #185 / Phase B5：原「聊天框 article 意图已改走 pipeline:run」语义已退役
+ * （pipeline:run IPC + executeArticlePipeline 全部删除）。当前所有 chat 消息
+ * （含 article 意图）统一走本函数 → CEO runtime → deepagents 原生 task 工具
+ * + subagent description 自主调度。Phase D 评估是否完全退役或改造为轻量 chat 路径。
  */
 export async function runDeepAgentTask(
   userGoal: string,
@@ -314,13 +314,13 @@ export async function runDeepAgentTask(
     }
 
     // 5. 子 agent 列表（#78+ #80+ #82+ #83+ #84+ #85 逐步接入）
-    //    #144/T2-c：subagents 组装移到 runDeepAgentTask 函数体内（taskId 已知后），
-    //    ContentAgent 工厂接收 taskId，commit_article 工具通过闭包拿到 taskId，
-    //    使 agent 起的 task 与生成的 artifact 关联（task:artifact = 1:N）。
+    //    #185 / Phase B5：ContentAgent 已退役——文章生成职责流向 v2 的
+    //    article_writer subagent（ADR-0002 约束 ② SKILL.md default path）。
+    //    v1 runtime 下文章生成由 commit_article CEO 直调 HITL tool 承担
+    //    （HITL 全在工具层，T2 D1）。taskId 通过 PublishAgent 闭包注入。
     const subagents = [
       createKnowledgeAgent(),
       createFactAgent(),
-      createContentAgent(taskId),
       createReviewAgent(),
       // #125/T5-impl: PublishAgent —— 发布计划（HITL）+ 执行发布（写 4 列 + fire-and-forget visibility）
       createPublishAgent(taskId),

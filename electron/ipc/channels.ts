@@ -5,7 +5,6 @@ import type {
   ArticleArtifactMeta,
   ArticleClaim,
   ArticleClaimSource,
-  ArticleGenerateResult,
   ArticleReview,
   ArticleType,
   BrandConfig,
@@ -19,7 +18,6 @@ import type {
   PublishRecord,
   PublishStatus,
   QuestionPoolItem,
-  RankingArticleParams,
   ReflectionHypothesis,
   SourceRecommendation,
   SourceDecision,
@@ -383,16 +381,6 @@ export interface IpcChannels {
   'reflection:archive': (id: number) => void;
 
   // 文章生成
-  /** @deprecated Phase C：改用 pipeline:run（GEOFlow 收敛入口）。老入口保留不删，待 Phase D 清理。 */
-  'article:generate': (params: {
-    projectId: number;
-    strategy: 'support_article';
-    supportArticleType?: string;
-    targetQuestion: string;
-    title?: string;
-    adoptedSources?: SourceRecommendation[];
-  }) => {artifact: AgentArtifact; meta: ArticleArtifactMeta; claims: ArticleClaim[]};
-
   'article:list': (projectId: number) => Array<{artifact: AgentArtifact; meta: ArticleArtifactMeta}>;
 
   'article:get': (artifactId: number) => {
@@ -429,27 +417,6 @@ export interface IpcChannels {
   'source:clearDecisions': (projectId: number, targetQuestion: string) => void;
   'source:removeDecision': (projectId: number, targetQuestion: string, url: string) => void;
   'title:generate': (projectId: number, targetQuestion: string) => TitleCandidate[];
-  /** @deprecated Phase C：改用 pipeline:run（GEOFlow 收敛入口）。老入口保留不删，待 Phase D 清理。 */
-  'article:generateRanking': (params: RankingArticleParams) => ArticleGenerateResult;
-
-  // GEOFlow 收敛入口（Phase C）：统一两个老入口（article:generate /
-  // article:generateRanking）为单条确定性 pipeline。老入口保留不删，标 @deprecated。
-  'pipeline:run': (params: {
-    projectId: number;
-    /** 文章类型，必填。ranking→排行榜，news/review/consultation→支持类。 */
-    articleType: ArticleType;
-    targetQuestion: string;
-    /** 可选预设标题。 */
-    title?: string;
-    /** ranking 类用：竞品名单。不传则从 brandConfig 读。 */
-    competitors?: string[];
-    /** news 类用：事件摘要。 */
-    eventSummary?: string;
-    /** 用户采纳的信源。 */
-    adoptedSources?: SourceRecommendation[];
-    /** 复用既有 agent_tasks.id（聊天框入口传，Dashboard 入口不传→pipeline 自建）。 */
-    taskId?: number;
-  }) => ArticleGenerateResult;
 
   // GEOFlow 端到端 7 阶段状态聚合（内容生产工作台 Stepper 展示真实 pipeline 进度）。
   // 单一入口并行复用各领域 repository，返回 7 段聚合状态，避免前端 N+1 查询。

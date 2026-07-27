@@ -3,48 +3,15 @@
  * Thin renderer-side wrapper over articleApi, mirroring the factService /
  * draftService pattern so components depend on a service rather than the raw
  * IPC surface.
+ *
+ * #185 / Phase B5：原 generate / generateRanking / pipelineRun 三个方法随
+ * ADR-0001 确定性 pipeline 退役一并删除。文章生成统一走 chat 入口
+ * （agentTaskApi.run → CEO runtime → article_writer subagent → commit_article
+ * HITL tool，ADR-0002 三层约束）。本 service 仅保留查询/审核/更新方法。
  */
-import {articleApi, draftApi, pipelineApi} from '../lib/electron-api';
-import type {ArticleType, SourceRecommendation} from '../types/domain';
-
-export interface GenerateArticleParams {
-  projectId: number;
-  strategy: 'support_article';
-  supportArticleType?: string;
-  targetQuestion: string;
-  title?: string;
-  adoptedSources?: SourceRecommendation[];
-}
+import {articleApi, draftApi} from '../lib/electron-api';
 
 export const articleService = {
-  /** @deprecated Phase C：改用 articleService.pipelineRun。保留待 Phase D 清理。 */
-  async generate(params: GenerateArticleParams) {
-    return articleApi.generate(params);
-  },
-
-  /** @deprecated Phase C：改用 articleService.pipelineRun。保留待 Phase D 清理。 */
-  async generateRanking(params: Parameters<typeof articleApi.generateRanking>[0]) {
-    return articleApi.generateRanking(params);
-  },
-
-  /**
-   * GEOFlow 收敛入口（Phase C）：统一确定性 pipeline。
-   * 聊天框命中文章意图 + Dashboard 生成按钮都走这里。
-   * 老的 generate/generateRanking 保留标 @deprecated，待 Phase D 删除。
-   */
-  async pipelineRun(params: {
-    projectId: number;
-    articleType: ArticleType;
-    targetQuestion: string;
-    title?: string;
-    competitors?: string[];
-    eventSummary?: string;
-    adoptedSources?: SourceRecommendation[];
-    taskId?: number;
-  }) {
-    return pipelineApi.run(params);
-  },
-
   async list(projectId: number) {
     return articleApi.list(projectId);
   },
