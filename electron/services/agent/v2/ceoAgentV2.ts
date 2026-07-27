@@ -158,8 +158,12 @@ const HITL_MAP: Record<string, {
   },
   apply_review_decision: {
     allowedDecisions: ['approve', 'reject'],
+    // #197 两阶段语义：描述文案反映 stage（claim/geo）+ final（终审/阶段审核），
+    // 让用户在审批卡片一眼看清本次决策写哪个 review_status 态。
     description: (args) =>
-      `对文章 #${args.artifactId ?? '?'} 写 ${args.stage ?? '?'} 审核（${args.passed ? '通过' : '拒绝'}）`,
+      args.final
+        ? `终审文章 #${args.artifactId ?? '?'}（${args.stage ?? '?'}，${args.passed ? '通过→approved' : '拒绝→rejected'}）`
+        : `${args.stage === 'geo' ? 'GEO' : '事实'}审核文章 #${args.artifactId ?? '?'}（${args.passed ? '通过' : '拒绝'}，写 ${args.stage === 'claim' ? (args.passed ? 'claim_reviewed' : 'claim_rejected') : args.passed ? 'geo_reviewed' : 'geo_rejected'}）`,
   },
   execute_publish: {
     allowedDecisions: ['approve', 'reject'],
@@ -247,9 +251,11 @@ const CEO_V2_PROMPT = `你是小鲸助手 CEO（v2 runtime / ADR-0002），项�
 - 多 artifact 每篇一行 todo
 - todosMirrorMiddleware 会在你调 commit_article 后注入 system message 提醒你标 done + 填 artifactId
 
-## Phase B3 边界
+## Phase C 边界
 - article 链路 ✅ 全通：article-writer → commit_article HITL → DB → chat 流式
-- 审核链路（claim/geo reviewer）Phase C 接通——当前 CEO 可直调 apply_review_decision 写人工审核
+- 审核链路 ✅ 全通：串行 task(claim-extractor) → task(claim-reviewer) → task(geo-reviewer) → apply_review_decision（HITL）。一次审核产 1 次 HITL（apply_review_decision），三段 subagent 不产 HITL
+- apply_review_decision 两阶段语义（#197）：final 不传时按 stage 写中间态（claim→claim_reviewed/claim_rejected；geo→geo_reviewed/geo_rejected）；final=true 进终态 approved/rejected（仅 geo_reviewed 可进 approved）
+- 跳步审核：update_workflow_state({step:'review', mode:'skipped'}) + write_todos 标 skipped，不派审核 subagent
 - 发布链路 execute_publish 部分接通（建 publish_records pending 行），完整 publisher Phase D 接通
 - 可见性 visibility_diagnoser Phase D 接通——trigger_visibility_check 已可用（fire-and-forget）`;
 

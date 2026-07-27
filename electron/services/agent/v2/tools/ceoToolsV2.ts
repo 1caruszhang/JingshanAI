@@ -206,46 +206,89 @@ const applyReviewDecisionSchema = z.object({
     .describe('审核阶段：claim=事实核查 / geo=GEO 维度'),
   passed: z.boolean().describe('是否通过'),
   note: z.string().optional().describe('审核备注'),
+  /**
+   * 是否为终审（CEO 显式拍板进 approved/rejected 终态）。
+   *
+   * 两阶段语义（#197 / Phase C4 修复 apply_review_decision 状态扁平化 bug）：
+   *   - final=false（默认，阶段审核）：claim → claim_reviewed/claim_rejected；
+   *     geo → geo_reviewed/geo_rejected。对齐 ALLOWED_TRANSITIONS 的中间态——
+   *     `transitionArticle` 在事务内写 article_reviews 审计行（review_type 按目标态
+   *     前缀 claim/geo 自动分类）。
+   *   - final=true（终审）：passed ? 'approved' : 'rejected'——仅 geo_reviewed 态可
+   *     进 approved（ALLOWED_TRANSITIONS `draft|geo_reviewed → approved`），人工也可
+   *     在任意审核态推 rejected（打回）。终审不写额外审计行（transitionArticle 已写
+   *     review_type='manual' 的 article_reviews）。
+   *
+   * 不传 final（旧调用方）按阶段审核处理——与 v1 服务写入的中间态一致，不破坏状态机。
+   */
+  final: z.boolean().optional().describe('终审标志：true 进 approved/rejected 终态（CEO 拍板），默认 false（阶段审核写中间态）'),
 });
 
 /**
  * apply_review_decision ⚡HITL——写审核决策。
  *
- * 走 `transitionArticle` 状态机入口（ADR-0001 不变量）。Phase B 阶段 claim_extractor /
- * claim_reviewer / geo_reviewer subagent 尚未就绪，CEO 派这些 subagent 会拿到
- * "Phase C 接通中" 结构化错误，但本工具仍可被 CEO 直接调用写人工审核结果。
+ * 走 `transitionArticle` 状态机入口（ADR-0001 不变量）。两阶段语义（#197）：
+ *   - final=false：claim → claim_reviewed/claim_rejected；geo → geo_reviewed/geo_rejected
+ *     （对齐 ALLOWED_TRANSITIONS 的中间态，跳过扁平 approved/rejected bug）
+ *   - final=true：passed ? 'approved' : 'rejected'（CEO 终审，仅 geo_reviewed 可进 approved）
+ *
+ * Phase C 起 claim_extractor / claim_reviewer / geo_reviewer subagent 已就位——
+ * CEO 串行派这三段拿 ReviewResult / GeoReviewResult 后调本工具（HITL）落阶段审核决策；
+ * 用户在 UI 全部 approve 后，CEO 视情况再调本工具 final=true 收尾 approved（或用户在
+ * Dashboard 手动推 approved，走 manual_review trigger）。
+ *
+ * applyPassedFlag 兼容性：transitionArticle 内部 applyPassedFlag 会把
+ * {reviewStatus:'claim_reviewed', passed:false} 重写为 claim_rejected、
+ * {reviewStatus:'geo_reviewed', passed:false} 重写为 geo_rejected。本工具已直接计算
+ * 对应的 *_rejected 目标态，故 applyPassedFlag 对 passed=false 是 no-op（不双重触发，
+ * 结果一致）；passed=true 时 applyPassedFlag 不动目标态。这是有意保留的双保险——
+ * 防止未来调用方忘传 passed 时状态机仍能落到正确的 *_rejected。
  */
 export const applyReviewDecisionTool = tool(
-  ({artifactId, stage, passed, note}) => {
+  ({artifactId, stage, passed, note, final: isFinal}) => {
     const db = getDb();
-    const reviewStatus = passed ? 'approved' : 'rejected';
+    // 两阶段语义：final=true 才进 approved/rejected 终态，否则按 stage 写中间态。
+    const reviewStatus = isFinal
+      ? passed
+        ? 'approved'
+        : 'rejected'
+      : stage === 'claim'
+        ? passed
+          ? 'claim_reviewed'
+          : 'claim_rejected'
+        : passed
+          ? 'geo_reviewed'
+          : 'geo_rejected';
     transitionArticle(
       artifactId,
       {reviewStatus},
       {
-        trigger: `ceo_${stage}_review`,
+        trigger: isFinal ? `ceo_${stage}_review_final` : `ceo_${stage}_review`,
         reviewer: 'human',
-        reviewNote: note ?? `${stage} ${passed ? 'approved' : 'rejected'} by CEO HITL`,
+        reviewNote: note ?? `${stage} ${passed ? 'approved' : 'rejected'} by CEO HITL${isFinal ? ' (final)' : ''}`,
         passed,
       },
       db,
     );
-    // 写 article_reviews 审计行（best-effort，table schema 见迁移）
-    try {
-      db.prepare(
-        `INSERT INTO article_reviews (artifact_id, project_id, review_type, reviewer, passed, notes, created_at)
-         SELECT ?, project_id, ?, 'human', ?, ?, datetime('now')
-         FROM agent_artifacts WHERE id = ?`,
-      ).run(artifactId, stage, passed ? 1 : 0, note ?? null, artifactId);
-    } catch (auditErr) {
-      console.warn('[applyReviewDecisionTool] article_reviews insert failed:', auditErr);
+    // 阶段审核写 article_reviews 阶段审计行（best-effort，table schema 见迁移）。
+    // final=true 时 transitionArticle 已写 review_type='manual' 审计行，不重复写。
+    if (!isFinal) {
+      try {
+        db.prepare(
+          `INSERT INTO article_reviews (artifact_id, project_id, review_type, reviewer, passed, notes, created_at)
+           SELECT ?, project_id, ?, 'human', ?, ?, datetime('now')
+           FROM agent_artifacts WHERE id = ?`,
+        ).run(artifactId, stage, passed ? 1 : 0, note ?? null, artifactId);
+      } catch (auditErr) {
+        console.warn('[applyReviewDecisionTool] article_reviews insert failed:', auditErr);
+      }
     }
-    return JSON.stringify({ok: true, artifactId, stage, passed, reviewStatus}, null, 2);
+    return JSON.stringify({ok: true, artifactId, stage, passed, final: isFinal ?? false, reviewStatus}, null, 2);
   },
   {
     name: 'apply_review_decision',
     description:
-      '⚡需用户审批 写文章审核决策（claim / geo 阶段通过/拒绝）。内部调 transitionArticle 写 review_status 列。CEO 派 claim_reviewer / geo_reviewer 拿 ReviewResult 后调本工具（HITL）落盘。',
+      '⚡需用户审批 写文章审核决策（claim / geo 阶段通过/拒绝，或终审）。两阶段语义：final 不传/默认 false 时按 stage 写中间态（claim→claim_reviewed/claim_rejected；geo→geo_reviewed/geo_rejected，对齐 ALLOWED_TRANSITIONS）；final=true 时进终态 approved/rejected（CEO 终审，仅 geo_reviewed 可进 approved）。内部调 transitionArticle 写 review_status 列。CEO 串行派 claim_extractor → claim_reviewer → geo_reviewer 拿 ReviewResult/GeoReviewResult 后调本工具（HITL）落阶段审核；用户 approve 后可再调本工具 final=true 收尾 approved。',
     schema: applyReviewDecisionSchema,
   },
 );

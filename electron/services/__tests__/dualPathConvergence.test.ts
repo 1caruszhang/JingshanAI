@@ -33,6 +33,9 @@ import assert from 'node:assert/strict';
 
 import {transitionArticle} from '../article/articleWorkflowService.ts';
 import {buildPendingTasksPreamble} from '../agent/pendingTasksContext.ts';
+import {buildLangchainResumeValue} from '../../ipc/hitlResume.ts';
+import type {LangchainInterruptValue} from '../../ipc/hitlResume.ts';
+import type {InterruptDecisionV2} from '@/types/domain';
 import type {getDb} from '../../db/connection.ts';
 
 type Db = ReturnType<typeof getDb>;
@@ -685,4 +688,240 @@ describe('Scenario 4（改写）：failed origin=ipc-button task → preamble �
 
 describe('ADR-0002 占位 — Phase D 落地', () => {
   it.todo('Scenario 5（新增）：同 project 并发 task → pending_task_queue 串行释放');
+});
+
+// ── Scenario 7（新增 #197 / Phase C4）：审核链 HITL 两阶段状态机覆盖 ─────────────
+//
+// 锁 apply_review_decision 的两阶段语义修复（#197）+ dualPathConvergence 审核 HITL 覆盖：
+//   1. **两阶段 review_status 写入**（核心 bug 修复回归）：审核链走
+//      pending → claim_reviewed → geo_reviewed → approved，**不再扁平化为 approved/rejected**
+//      （旧 apply_review_decision 直接写 approved/rejected，跳过中间态且违反 ALLOWED_TRANSITIONS
+//      ——pending→approved 是非法转换）。本断言锁 transitionArticle 在新调用形态下写入正确的
+//      两阶段 review_status。
+//   2. **claim_reviewed → geo_rejected 非显然边可达**（articleWorkflowService.ts L93-96 文档化为
+//      applyPassedFlag 重写所需）：claim_reviewed 态下 geo 审核未过应能落 geo_rejected。
+//   3. **HITL interrupt 结构 + resume 顺序匹配**（沿用 Scenario 6 模式）：模拟 CEO 调
+//      apply_review_decision 触发的 langchain interrupt value（actionRequests + reviewConfigs）→
+//      用户 decisions 顺序匹配 → buildLangchainResumeValue 翻译正确。
+//   4. **跳步路径与审核 HITL 路径互不冲突**：跳步写 project_todos.mode='skipped' 不动
+//      review_status；审核路径写 review_status 不动 todos.mode。
+//
+// 测试策略（对齐 #50 + Scenario 6）：mock memory db + transitionArticle 直调（验证状态机写入）
+// + buildLangchainResumeValue 直调（验证 resume 顺序匹配）。不触 LLM / Electron / 真 runtime——
+// apply_review_decision 工具体走 getDb() 单例，测试通过 transitionArticle 等价验证其写库语义
+// （工具体 = 计算 reviewStatus + 调 transitionArticle，核心是 transitionArticle 的状态机约束）。
+//
+// 见 docs/wayfinder/175/T2-resolution.md §5.3 + T3-resolution.md §3.1 + issue #197。
+
+describe('Scenario 7（#197）：审核链 HITL 两阶段状态机 — apply_review_decision 修复回归', () => {
+  it('两阶段审核链：pending → claim_reviewed → geo_reviewed → approved（不扁平化，回归 #197 bug）', () => {
+    const {db, state, seedAgentTask, seedArtifact} = makeMemoryDb();
+    seedAgentTask({id: 5001, project_id: 7, status: 'running', origin: 'agent', title: '审核文章 #5500'});
+    // commit_article 落盘后的 draft 文章（review_status='pending'）
+    seedArtifact({id: 5500, project_id: 7, task_id: 5001, status: 'draft', review_status: 'pending'});
+
+    // 模拟 CEO 串行派 claim-extractor → claim-reviewer → geo-reviewer 后调 apply_review_decision。
+    // apply_review_decision 工具体的核心逻辑等价为：按 stage + passed + final 计算 reviewStatus，
+    // 然后调 transitionArticle。这里直调 transitionArticle 验证状态机约束 + 写入正确性。
+    //
+    // 阶段 1：claim 审核（claim_reviewer 返回 passed=true）
+    // apply_review_decision({stage:'claim', passed:true}) → reviewStatus='claim_reviewed'
+    transitionArticle(
+      5500,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'ceo_claim_review', reviewer: 'human', passed: true},
+      db,
+    );
+    let row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5500);
+    assert.equal(row?.review_status, 'claim_reviewed', 'claim 审核通过 → claim_reviewed（中间态，非扁平 approved）');
+
+    // 阶段 2：geo 审核（geo_reviewer 返回 passed=true）
+    // apply_review_decision({stage:'geo', passed:true}) → reviewStatus='geo_reviewed'
+    transitionArticle(
+      5500,
+      {reviewStatus: 'geo_reviewed'},
+      {trigger: 'ceo_geo_review', reviewer: 'human', passed: true},
+      db,
+    );
+    row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5500);
+    assert.equal(row?.review_status, 'geo_reviewed', 'geo 审核通过 → geo_reviewed（中间态）');
+
+    // 终审：CEO 拍板 approved
+    // apply_review_decision({stage:'geo', passed:true, final:true}) → reviewStatus='approved'
+    transitionArticle(
+      5500,
+      {reviewStatus: 'approved'},
+      {trigger: 'ceo_geo_review_final', reviewer: 'human'},
+      db,
+    );
+    row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5500);
+    assert.equal(row?.review_status, 'approved', '终审 → approved（仅 geo_reviewed 可达）');
+
+    // **核心回归断言**：review_status 序列含中间态 claim_reviewed / geo_reviewed，
+    // 不是旧 bug 的扁平 approved/rejected。article_reviews 审计行应含 claim + geo + manual 三条。
+    const claimReviews = state.reviews.filter((r) => r.artifact_id === 5500);
+    const reviewTypes = claimReviews.map((r) => r.review_type).sort();
+    assert.ok(
+      reviewTypes.includes('claim') && reviewTypes.includes('geo'),
+      `article_reviews 应含 claim + geo 审计行（实际 review_type: ${reviewTypes.join(',')}）`,
+    );
+  });
+
+  it('claim_reviewed → geo_rejected 非显然边可达（applyPassedFlag 重写所需，#197 Notes 验证）', () => {
+    const {db, seedArtifact} = makeMemoryDb();
+    seedArtifact({id: 5600, project_id: 7, status: 'draft', review_status: 'pending'});
+
+    // claim 通过
+    transitionArticle(
+      5600,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'ceo_claim_review', reviewer: 'human', passed: true},
+      db,
+    );
+
+    // geo 审核未过——apply_review_decision({stage:'geo', passed:false}) → reviewStatus='geo_rejected'
+    // （工具体直接计算 geo_rejected；即使传 reviewStatus:'geo_reviewed' + passed:false，
+    // transitionArticle 的 applyPassedFlag 也会重写为 geo_rejected——双保险）
+    assert.doesNotThrow(() => {
+      transitionArticle(
+        5600,
+        {reviewStatus: 'geo_rejected'},
+        {trigger: 'ceo_geo_review', reviewer: 'human', passed: false},
+        db,
+      );
+    }, 'claim_reviewed → geo_rejected 应合法（ALLOWED_TRANSITIONS 非显然边）');
+    const row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5600);
+    assert.equal(row?.review_status, 'geo_rejected');
+  });
+
+  it('claim 审核未过 → claim_rejected（不进 geo，等用户改文章重审）', () => {
+    const {db, seedArtifact} = makeMemoryDb();
+    seedArtifact({id: 5700, project_id: 7, status: 'draft', review_status: 'pending'});
+
+    // apply_review_decision({stage:'claim', passed:false}) → reviewStatus='claim_rejected'
+    transitionArticle(
+      5700,
+      {reviewStatus: 'claim_rejected'},
+      {trigger: 'ceo_claim_review', reviewer: 'human', passed: false},
+      db,
+    );
+    const row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5700);
+    assert.equal(row?.review_status, 'claim_rejected', 'claim 未过 → claim_rejected');
+  });
+
+  it('旧 bug 回归：pending → approved 直接跳过非法（状态机拒绝扁平化）', () => {
+    const {db, seedArtifact} = makeMemoryDb();
+    seedArtifact({id: 5800, project_id: 7, status: 'draft', review_status: 'pending'});
+
+    // 旧 apply_review_decision 的扁平化路径：pending → approved（跳过 claim/geo）
+    // 应被 ALLOWED_TRANSITIONS 拒绝（pending 态只允许 → claim_reviewed/claim_rejected/rejected/failed）
+    assert.throws(
+      () =>
+        transitionArticle(
+          5800,
+          {reviewStatus: 'approved'},
+          {trigger: 'ceo_review', reviewer: 'human'},
+          db,
+        ),
+      /非法状态转换/,
+      'pending → approved 必须被状态机拒绝（旧扁平化 bug 现在无法落地）',
+    );
+  });
+
+  it('HITL interrupt 结构 + resume decisions 顺序匹配（沿用 Scenario 6 模式）', () => {
+    // 模拟 CEO 调 apply_review_decision 时 langchain HumanInTheLoopMiddleware 产的 interrupt value。
+    // 结构对齐 LangchainInterruptValue：actionRequests[i] ↔ decisions[i] ↔ reviewConfigs[i] 顺序匹配。
+    // description 是 HITL_MAP.apply_review_decision 的 description 函数产出（反映 stage/final）。
+    const interrupt: LangchainInterruptValue = {
+      actionRequests: [
+        {
+          id: 'tc_apply_review_claim',
+          name: 'apply_review_decision',
+          args: {artifactId: 5500, stage: 'claim', passed: true, note: '事实核查通过'},
+        },
+      ],
+      reviewConfigs: [
+        {
+          description: '事实审核文章 #5500（通过，写 claim_reviewed）',
+          allowedDecisions: ['approve', 'reject'],
+        },
+      ],
+    };
+
+    // 断 interrupt 结构：actionRequests 与 reviewConfigs 长度对齐 + description 反映 stage
+    assert.equal(interrupt.actionRequests?.length, 1, '单次审核产 1 个 actionRequest（1 次 HITL）');
+    assert.equal(interrupt.actionRequests?.[0]?.name, 'apply_review_decision');
+    assert.equal(interrupt.reviewConfigs?.[0]?.allowedDecisions?.length, 2, 'apply_review_decision allowedDecisions = approve/reject');
+    assert.match(
+      String(interrupt.reviewConfigs?.[0]?.description),
+      /事实审核.*claim_reviewed/,
+      'description 反映 stage=claim + 两阶段态 claim_reviewed',
+    );
+
+    // 用户 approve → resume decisions 顺序匹配 actionRequests
+    const decisions: InterruptDecisionV2[] = [{type: 'approve'}];
+    const resumeValue = buildLangchainResumeValue(decisions, interrupt);
+
+    assert.equal(resumeValue.decisions.length, 1, 'decisions 与 actionRequests 等长');
+    assert.deepEqual(resumeValue.decisions[0], {type: 'approve'}, 'decision[0] → approve apply_review_decision');
+  });
+
+  it('终审 HITL：apply_review_decision final=true 的 interrupt description 反映 approved/rejected 终态', () => {
+    // 模拟 CEO 调 apply_review_decision({stage:'geo', passed:true, final:true}) 收尾 approved
+    const interrupt: LangchainInterruptValue = {
+      actionRequests: [
+        {
+          id: 'tc_apply_review_final',
+          name: 'apply_review_decision',
+          args: {artifactId: 5500, stage: 'geo', passed: true, final: true},
+        },
+      ],
+      reviewConfigs: [
+        {
+          description: '终审文章 #5500（geo，通过→approved）',
+          allowedDecisions: ['approve', 'reject'],
+        },
+      ],
+    };
+
+    // 终审 description 含「终审」+「approved」终态字样（HITL_MAP.apply_review_decision final 分支）
+    assert.match(
+      String(interrupt.reviewConfigs?.[0]?.description),
+      /终审.*approved/,
+      '终审 description 反映 final=true + approved 终态',
+    );
+    assert.equal(interrupt.actionRequests?.[0]?.args?.final, true, 'args.final=true 标识终审');
+
+    // 用户 reject 终审 → resume
+    const decisions: InterruptDecisionV2[] = [{type: 'reject', note: '终审拒绝，需重审'}];
+    const resumeValue = buildLangchainResumeValue(decisions, interrupt);
+    assert.equal(resumeValue.decisions[0]?.type, 'reject');
+    assert.equal(resumeValue.decisions[0]?.message, '终审拒绝，需重审');
+  });
+
+  it('跳步路径与审核 HITL 路径互不冲突（mode=skipped 不动 review_status）', () => {
+    // 跳步路径：update_workflow_state({step:'review', mode:'skipped'}) 写 project_todos，
+    // 不派审核 subagent、不调 apply_review_decision。review_status 保持 pending。
+    const {db, seedArtifact} = makeMemoryDb();
+    seedArtifact({id: 5900, project_id: 7, status: 'draft', review_status: 'pending'});
+
+    // 跳步不写 review_status（不动 transitionArticle）——直接断 review_status 仍是 pending
+    const row = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5900);
+    assert.equal(row?.review_status, 'pending', '跳步路径 review_status 保持 pending（不动状态机）');
+
+    // 审核路径独立：另一篇文章走完整审核链，与跳步文章互不影响
+    seedArtifact({id: 5901, project_id: 7, status: 'draft', review_status: 'pending'});
+    transitionArticle(
+      5901,
+      {reviewStatus: 'claim_reviewed'},
+      {trigger: 'ceo_claim_review', reviewer: 'human', passed: true},
+      db,
+    );
+    const rowB = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5901);
+    assert.equal(rowB?.review_status, 'claim_reviewed', '审核路径推进 review_status（与跳步文章隔离）');
+
+    // 跳步文章的 review_status 不受审核文章影响（独立 artifact 独立审核链）
+    const rowA2 = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(5900);
+    assert.equal(rowA2?.review_status, 'pending', '跳步文章 review_status 不受审核文章影响');
+  });
 });

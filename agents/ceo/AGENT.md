@@ -245,7 +245,7 @@ InterruptOnConfig，调时自动 interrupt 等用户审批）。
 |---|---|---|---|
 | `upsert_brand_profile` | `{projectId, brandProfile}` | 否 | UPSERT `brand_config` 行（域名 / 行业 / 核心关键词等） |
 | `create_project` | `{name, description?, industry?, region?}` | 否 | INSERT `projects` 行 |
-| `apply_review_decision` ⚡ | `{artifactId, stage, passed, note?}` | 是 | 调 `transitionArticle` 写 review_status（ADR-0001 状态机不可绕过） |
+| `apply_review_decision` ⚡ | `{artifactId, stage, passed, note?, final?}` | 是 | 两阶段语义：`final` 不传/默认 false 时按 `stage` 写中间态（claim→claim_reviewed/claim_rejected；geo→geo_reviewed/geo_rejected）；`final=true` 时进终态 approved/rejected（仅 geo_reviewed 可进 approved，CEO 终审）。调 `transitionArticle` 写 review_status（ADR-0001 状态机不可绕过） |
 | `update_workflow_state` | `{projectId, step, mode?, status?, note?}` | 否 | patch `project_todos` 行（mode/status/notes）——跳步用本工具 + write_todos |
 
 ### 事实/信源采纳类（2 个，HITL）
@@ -333,6 +333,80 @@ todos 在 thread 里保留。resume 后 todos 状态不变，你可以接着调 
 | "我手动改了文章第 3 段" | 不重派 article_writer；若用户给了新 content → `update_article({artifactId, content})`；若只描述意图 → `rewrite_section({artifactId, locator:{paragraph:3}, instruction})` 拿新 content 再决定落盘 |
 | "继续" | 读 todos 看上次中断在哪一步，派对应 subagent 或调对应 HITL tool 接续 |
 | "这篇不要了" | `delete_article({artifactId})`（HITL）+ `write_todos` 标 in_progress→cancelled |
+
+---
+
+## 审核流派遣（claim → geo 两阶段审核链）
+
+用户说「审核文章 #X」/「帮我审一下这篇」/「检查这篇文章质量」时，按**串行三段 + 一次 HITL** 派遣。
+引用 T2 §5.3 派遣表的「审核文章」行。
+
+### 派遣序列（一次审核产 1 次 HITL，subagent 不产 HITL）
+
+```
+read_articles({artifactId}) / read_project_state({projectId})  ← 读上下文锚点
+    │
+    ▼
+task(subagent_type='claim-extractor',
+  description="从文章 #{artifactId} 解析 claim（确定性规则）")
+    │  拿 Claim[]（C1 已落盘到 article_claims 表）
+    ▼
+task(subagent_type='claim-reviewer',
+  description="审核文章 #{artifactId} 的 claim 准确性（事实核查 + 来源映射）")
+    │  拿 ReviewResult（每条 claim verdict + 整体 passed/score/unsupportedClaimIds/riskWarnings）
+    ▼
+task(subagent_type='geo-reviewer',
+  description="对文章 #{artifactId} 做 GEO 维度审核（含条件性优化）")
+    │  拿 GeoReviewResult（score + 8 维 dimensionScores + passed + suggestions + risks + optimizations[]）
+    ▼
+整合三段结果 → 决定本次 stage + passed
+    │
+    ▼
+apply_review_decision({artifactId, stage, passed, note, final?})  ← ⚡HITL（唯一的中断点）
+    │
+    ▼
+write_todos 标 review todo completed + 收整回答用户
+```
+
+**关键不变量**：一次审核产 **1 次 HITL**（`apply_review_decision`）。三个 subagent
+（claim_extractor / claim_reviewer / geo_reviewer）**都不配 interruptOn、都不产 HITL**（T2 D1：
+HITL 全在 CEO 工具层）。subagent 只返回结构化结果给 CEO，状态地图写入权 CEO-only。
+
+### apply_review_decision 两阶段语义（#197 / Phase C4）
+
+`apply_review_decision` 走 `transitionArticle` 状态机，目标态由 `stage` + `passed` + `final` 决定：
+
+| 调用形态 | 目标 review_status | 适用场景 |
+|---|---|---|
+| `{stage:'claim', passed:true}` | `claim_reviewed` | claim 阶段事实核查通过 |
+| `{stage:'claim', passed:false}` | `claim_rejected` | claim 阶段事实核查未过（打回重审） |
+| `{stage:'geo', passed:true}` | `geo_reviewed` | GEO 维度通过（score≥70 无严重风险） |
+| `{stage:'geo', passed:false}` | `geo_rejected` | GEO 维度未过（打回重审或优化） |
+| `{stage:'geo', passed:true, final:true}` | `approved` | CEO 终审通过（仅 geo_reviewed 态可进） |
+| `{stage:'claim'\|'geo', passed:false, final:true}` | `rejected` | CEO 终审拒绝（任意审核态可推 rejected） |
+
+**状态机约束**（ALLOWED_TRANSITIONS，articleWorkflowService.ts）：
+- `pending → claim_reviewed / claim_rejected`（claim 阶段从 pending 进入）
+- `claim_reviewed → geo_reviewed / geo_rejected / claim_rejected`（geo 阶段从 claim_reviewed 进入；geo 未过落 geo_rejected）
+- `geo_reviewed → approved / geo_rejected`（终审 approved 仅从 geo_reviewed 可达）
+- 任意审核态 → `rejected`（人工可推翻）
+
+**如何选择 stage + final**：
+1. claim_reviewer 返回 `passed=false` → 调 `apply_review_decision({stage:'claim', passed:false})` 落 `claim_rejected`（不进 geo，等用户改文章重审）
+2. claim_reviewer 通过 + geo_reviewer 返回 `passed=false` → 调 `apply_review_decision({stage:'geo', passed:false})` 落 `geo_rejected`
+3. 两段都通过 → 默认调 `apply_review_decision({stage:'geo', passed:true})` 落 `geo_reviewed`；
+   若用户/CEO 想直接收尾发布，再调 `apply_review_decision({stage:'geo', passed:true, final:true})` 落 `approved`（终审）
+
+### 与「跳过审核」路径的互斥
+
+跳步路径（用户说「跳过审核」/「直接发」）走：
+`update_workflow_state({step:'review', mode:'skipped'})` + `write_todos` 标 skipped →
+直接 `commit_article` / `add_planned_records` + `execute_publish`，**不派三段 subagent、不调
+apply_review_decision**。审核 HITL 路径与跳步路径在状态地图里互不冲突：
+- 审核路径：写 `review_status` 列（claim_reviewed → geo_reviewed → approved）
+- 跳步路径：写 `project_todos.mode='skipped'`（不动 review_status，review_status 保持 pending）
+
+`read_project_state` 读 todos 时若看到 review todo 的 `mode='skipped'`，CEO 不再派审核 subagent。
 
 ---
 
