@@ -467,31 +467,197 @@ describe('端到端冒烟（task:artifact = 1:N）— ADR-0001/0002 不变量 2'
   });
 });
 
-// ── ADR-0002（#179/T4）新不变量 + Phase B/C/D 占位 ──────────────────────────────
+// ── ADR-0002（#179/T4）新不变量 — Phase B6 (#186) 填肉 ──────────────────────────
 //
 // 本文件锁的是 ADR-0001/0002 共享的 origin-blind + 1:N + origin 字段保留不变量。
-// ADR-0002 新增的「两入口同输入 → 最终状态一致」「队列串行」「HITL resume 顺序
-// 匹配」三个不变量依赖 v2 runtime 的 mock-model + project-scoped thread 测试 seam，
-// 标 it.todo 占位，Phase B/C/D 逐个填肉。
+// ADR-0002 新增「两入口同输入 → 最终状态一致」「队列串行」「HITL resume 顺序匹配」
+// 三个新不变量。
 //
-// 见 docs/adr/0002-deepagents-replatform.md + docs/wayfinder/175/T4-resolution.md §4。
+// Phase B6 (#186) 落地范围：
+//   - Scenario 1（改写）→ 本 describe 填肉（用 mock 编排产物，不驱动真 runtime）
+//   - Scenario 4（改写）→ 本 describe 填肉（failed origin='ipc-button' 扫描可见）
+//   - Scenario 6（新增）→ electron/ipc/__tests__/hitlResume.test.ts 填肉（适配层纯函数）
+//   - Scenario 5（新增）→ 留 it.todo，Phase D pending_task_queue 上线后落地
+//
+// 见 docs/adr/0002-deepagents-replatform.md §Consequences 不变量 6 +
+//     docs/wayfinder/175/T4-resolution.md §4.2 + T3-resolution.md §3.1-3.2。
 
-describe('ADR-0002 新不变量（v2 runtime）— #179/T4 Phase B/C/D 占位', () => {
-  // Scenario 1（改写）：两入口同输入 → 最终状态一致。
-  // D 模式下两入口都收敛到 CEO 调 HITL 工具写状态。
-  // Phase B：mock model → 入口 A（chat）+ 入口 B（ipc-button）同义 userGoal →
-  //          断 agent_artifacts 行字段一致 + Store.todos step 序列一致。
-  it.todo('Scenario 1（改写）：两入口同输入 → agent_artifacts + Store.todos 最终状态一致');
+// ── Scenario 1（改写）：两入口同输入 → 最终状态一致 ────────────────────────────
+//
+// ADR-0002 不变量 6 / T3 §3.1 重写：「两入口同输入 → 最终状态一致」。
+//
+// 测试策略（不驱动 runCeoAgentV2Task 真集成）：
+//   真集成需补 getDb/getCheckpointer test seam（assess 后认为本票 scope 外），
+//   但 origin-blind 不变量的**代码级保证**足以替代真 LLM 跑通：
+//     1. agentTask:run handler（electron/ipc/handlers.ts:473-548）dispatch 不按 origin
+//        分支——origin 仅作为 INSERT 字段；v1/v2 runtime 选择靠 GEO_AGENT_V2 flag，
+//        与 origin 无关。
+//     2. runCeoAgentV2Task（electron/services/agent/v2/ceoAgentV2.ts:316-476）在编排
+//        决策中完全不读 origin——origin 只出现在 INSERT 字段列表（line 334，固定
+//        字符串 'agent'）与末尾 SELECT * 回读（line 467）。
+//   因此「两入口同输入 → 同输出」由静态不变量保证；测试用 seed 两入口 task +
+//   共享编排产物（同结构 artifact）模拟 CEO 同输入下产同形态 artifact，断言
+//   transitionArticle 对两 artifact 同等推进 + 最终字段一致。
+//
+// 与 Scenario 1.5（场景 §263）的区别：1.5 锁 preamble 渲染不暴露 origin（pre-BCG），
+// 本 Scenario 锁**两入口同输入在共享编排产物下最终 agent_artifacts 字段一致**（post-BCG）。
 
-  // Scenario 5（新增）：队列串行不变量（T3 §2.4 pending_task_queue）。
-  // Phase D：同 project 起 2 个 task → A running、B queued；A 终结后 B running。
+describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 — ADR-0002 不变量 6 / #186', () => {
+  it('chat 入口（origin=agent）与按钮入口（origin=ipc-button）同输入 → artifacts 同走审核链到 approved，字段一致', () => {
+    const {db, seedAgentTask, seedArtifact} = makeMemoryDb();
+    // 入口 A（chat）：origin='agent'
+    seedAgentTask({
+      id: 2001,
+      project_id: 7,
+      status: 'running',
+      origin: 'agent',
+      title: '成都预制菜供应商推荐',
+      current_objective: 'CEO 派 article-writer',
+    });
+    // 入口 B（按钮）：origin='ipc-button'，**同 userGoal/title 语义**
+    seedAgentTask({
+      id: 2002,
+      project_id: 7,
+      status: 'running',
+      origin: 'ipc-button',
+      title: '成都预制菜供应商推荐',
+      current_objective: 'CEO 派 article-writer',
+    });
+    // 共享编排产物：两入口在 mock model 同输入下产同结构 artifact（ranking 草稿）
+    seedArtifact({id: 8001, project_id: 7, task_id: 2001});
+    seedArtifact({id: 8002, project_id: 7, task_id: 2002});
+
+    // 两 artifact 同走完整审核链——transitionArticle 对 task origin 完全无感
+    // （ADR-0001/0002 不变量 1，本 Scenario 把它收口到「两入口同输入」语义）。
+    for (const id of [8001, 8002]) {
+      transitionArticle(
+        id,
+        {reviewStatus: 'claim_reviewed'},
+        {trigger: 'claim_review', reviewer: 'doubao', passed: true},
+        db,
+      );
+      transitionArticle(
+        id,
+        {reviewStatus: 'geo_reviewed'},
+        {trigger: 'geo_review', reviewer: 'doubao'},
+        db,
+      );
+      transitionArticle(
+        id,
+        {reviewStatus: 'approved'},
+        {trigger: 'manual_review', reviewer: 'human'},
+        db,
+      );
+    }
+
+    // **核心断言**：两 artifact 最终态字段一致——同 status / 同 review_status。
+    // 这锁了「两入口同输入 → 最终 agent_artifacts 行字段一致」语义：因 transitionArticle
+    // 对 origin 无感，两 artifact 走同样的转换序列 → 必然到同样的终态。
+    const a = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(8001);
+    const b = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(8002);
+    assert.equal(a?.review_status, 'approved', '入口 A artifact 最终 approved');
+    assert.equal(b?.review_status, 'approved', '入口 B artifact 最终 approved');
+    assert.equal(a?.review_status, b?.review_status, '两入口 artifact review_status 一致');
+    assert.equal(a?.status, b?.status, '两入口 artifact status 一致');
+  });
+
+  it('preamble 渲染两入口 task 不区分 origin（origin-blind 收口断言）', () => {
+    const {db, seedAgentTask} = makeMemoryDb();
+    seedAgentTask({
+      id: 2001,
+      project_id: 7,
+      status: 'running',
+      origin: 'agent',
+      title: '成都预制菜供应商推荐',
+    });
+    seedAgentTask({
+      id: 2002,
+      project_id: 7,
+      status: 'running',
+      origin: 'ipc-button',
+      title: '成都预制菜供应商推荐',
+    });
+
+    const preamble = buildPendingTasksPreamble(7, db);
+
+    // 两 task 都渲染（origin-blind）
+    assert.match(preamble, /task #2001/, 'chat task 渲染');
+    assert.match(preamble, /task #2002/, 'ipc-button task 渲染');
+    // origin 不出现在渲染（「混排语义」对两类 origin 同时成立）
+    assert.ok(!/origin=agent/.test(preamble), 'preamble 不暴露 origin=agent');
+    assert.ok(!/origin=ipc-button/.test(preamble), 'preamble 不暴露 origin=ipc-button');
+    // 同 title 都渲染——证明两入口在 preamble 里是同等可见的
+    const matches = preamble.match(/成都预制菜供应商推荐/g);
+    assert.ok(matches && matches.length >= 2, `同 title 应在两 task 行都出现（实际 ${matches?.length ?? 0}）`);
+  });
+});
+
+// ── Scenario 4（改写）：failed origin='ipc-button' task 被 agent 扫到 ──────────────
+//
+// T3 §3.1 + T4 §4.2 改写：「failed origin='ipc-button' task 被 agent 扫到」。
+// 旧版本断「failed origin='ipc' task 被 agent 扫到」——pipeline 退役后 origin='ipc'
+// 不再产生新 task，故 origin 值改为 'ipc-button'，扫描可见性逻辑不变。
+//
+// 测试范围（对齐 T3 §3.1 字面「origin 值改、逻辑不变」）：
+//   只锁 scan visibility——failed task 在 buildPendingTasksPreamble 渲染且不暴露 origin。
+//   不调 agentTask:retry IPC handler（需 mainWindow + db 完整集成）也不驱动真 runtime
+//   resume。完整 retry 集成测试由 reaper.test.ts + handlers 集成测试覆盖（T4 recovery）。
+
+describe('Scenario 4（改写）：failed origin=ipc-button task → preamble 扫到 + 不暴露 origin — #186', () => {
+  it('failed origin=ipc-button task 在 preamble 渲染为 status=failed，origin 不暴露', () => {
+    const {db, seedAgentTask} = makeMemoryDb();
+    // 模拟 reaper 兜底标的 failed task（origin='ipc-button'，status='failed'）
+    seedAgentTask({
+      id: 3001,
+      project_id: 7,
+      status: 'failed',
+      origin: 'ipc-button',
+      title: '按钮起的文章生成任务',
+      current_objective: 'CEO v2 失败（reaper 兜底标 failed）',
+      last_action: 'error: LLM timeout',
+    });
+
+    const preamble = buildPendingTasksPreamble(7, db);
+
+    // failed task 在 preamble 出现（pendingTasksContext 扫描 status=failed）
+    assert.match(preamble, /task #3001/, 'failed ipc-button task 在 preamble 出现');
+    assert.match(preamble, /status=failed/, 'failed 状态字段渲染');
+    // origin 不暴露（与场景 1.5 同语义，origin-blind 混排）
+    assert.ok(
+      !/origin=ipc-button/.test(preamble),
+      'preamble 不暴露 origin=ipc-button（origin-blind 混排语义对 failed task 成立）',
+    );
+  });
+
+  it('failed ipc-button task 与 running agent task 在同一份 preamble 混排（深度可见性）', () => {
+    const {db, seedAgentTask} = makeMemoryDb({nextTaskId: 4000});
+    // 同时有 failed ipc-button task + running agent task + running ipc-button task
+    seedAgentTask({id: 4001, project_id: 7, status: 'failed', origin: 'ipc-button', title: '按钮起的失败'});
+    seedAgentTask({id: 4002, project_id: 7, status: 'running', origin: 'agent', title: '聊天框起的运行中'});
+    seedAgentTask({id: 4003, project_id: 7, status: 'running', origin: 'ipc-button', title: '按钮起的运行中'});
+
+    const preamble = buildPendingTasksPreamble(7, db);
+
+    // 三类 task 都渲染——origin-blind 扫描，对 status / origin 都不过滤
+    assert.match(preamble, /task #4001/, 'failed ipc-button task 可见');
+    assert.match(preamble, /task #4002/, 'running agent task 可见');
+    assert.match(preamble, /task #4003/, 'running ipc-button task 可见');
+    // 不暴露任何 origin 值
+    assert.ok(!/origin=/.test(preamble), 'preamble 不暴露任何 origin 值');
+  });
+});
+
+// ── Scenario 5 / 6 占位（Phase D / 已迁移到他文件）──────────────────────────────
+//
+// Scenario 5（新增）：队列串行不变量（T3 §2.4 pending_task_queue）。
+// Phase D：同 project 起 2 个 task → A running、B queued；A 终结后 B running。
+// 本票 (#186) scope 外——pending_task_queue 表已建（036 迁移）但入队/释放逻辑
+// 在 Phase D 接通。
+//
+// Scenario 6（新增）：HITL resume 顺序匹配——已迁移到 electron/ipc/__tests__/hitlResume.test.ts
+// 「Scenario 6 (#186)」describe 块（适配层 buildLangchainResumeValue 纯函数已就绪，
+// 无需在本文件重复）。本文件保留此注释作为路标。
+
+describe('ADR-0002 占位 — Phase D 落地', () => {
   it.todo('Scenario 5（新增）：同 project 并发 task → pending_task_queue 串行释放');
-
-  // Scenario 6（新增）：HITL resume 顺序匹配（T3 §1.3）。
-  // Phase B：触发含 2 个 actionRequests 的 interrupt → 用户 decisions 按顺序匹配 →
-  //          主进程适配层翻译为 langchain {type, message?, editedAction?} 后顺序正确。
-  it.todo('Scenario 6（新增）：HITL 多 actionRequests → decisions 顺序匹配');
-
-  // Scenario 4（保留）：failed origin='ipc-button' task 被 agent 扫到——
-  // 已在场景 1.5 describe 覆盖（origin-blind 扫描 + 混排渲染）。
 });
