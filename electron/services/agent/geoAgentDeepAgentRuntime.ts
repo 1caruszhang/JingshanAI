@@ -25,19 +25,19 @@
  * 中间 tool_call 消息的 token 不推 reply_delta，避免推理泄漏到主回复。
  */
 
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import {z} from 'zod';
 import {BrowserWindow} from 'electron';
 import {createDeepAgent} from 'deepagents';
 import type {DeepAgent} from 'deepagents';
 import {HumanMessage} from '@langchain/core/messages';
 import {Command, isGraphInterrupt} from '@langchain/langgraph';
+import type {ChatOpenAI} from '@langchain/openai';
 import {getDb} from '../../db/connection.ts';
 import {getCheckpointer} from './checkpointer.ts';
-import {loadSoulAndRule, stripFrontmatter} from '../../prompts/loader.ts';
 // #163/T3: getCeoSystemPrompt 是 lazy singleton——首次调用读盘+拼接，后续命中缓存。
 // DISABLE_PROMPT_CACHE=true 时绕过缓存（dev 热加载）。实现见 ./ceoPromptCache.ts。
+// 注：原 loadCeoSystemPrompt 用的 readFileSync / join / loadSoulAndRule / stripFrontmatter
+// 已随函数体移入 ./ceoPromptCache.ts，此文件不再需要这些 import。
 import {getCeoSystemPrompt} from './ceoPromptCache.ts';
 import {createAgentModel} from './geoAgentModel.ts';
 import {assembleConversationContext, getMemoryPreamble, maybeTriggerSummary} from './contextManager.ts';
@@ -68,6 +68,98 @@ import {buildHumanContent} from './multipartMessage.ts';
 import type {HumanContentBlock} from './multipartMessage.ts';
 import type {AgentTask} from '@/types/domain';
 
+// ─── #161/T0: test seam（model 注入 prefactoring） ─────────────────────────────
+// 命名 seam 注入点——对齐项目既有模式（见 ./ceoPromptCache.ts 的 __setCeoAgentMdReader
+// / ../models/httpClient.ts 的 __setHttpClientDeps）。生产代码不调用 __ 前缀函数。
+//
+// 背景：runDeepAgentTask 是 orchestration 函数，直接依赖 deepagents.createDeepAgent /
+// getDb / getCheckpointer（真实 LLM + SQLite + Electron app 路径）。T0 只需验证 model
+// 注入生效——注入的 options.model 是否原样透传给 createDeepAgent。为避免触真实
+// DeepSeek / SQLite / Electron，且不依赖 Node 24 上不稳定的 mock.module，抽出三个
+// 最小可注入 seam：
+//   1. deepAgentFactory：默认 = 真实 createDeepAgent；测试注入 recording noop。
+//   2. dbContext：默认 = 真实 getDb()；测试注入 recording mock db（prepare/run/get
+//      全走桩），避免函数体顶部的 INSERT INTO agent_tasks 触真实 SQLite。
+//   3. checkpointerOverride：默认 = undefined（走真实 getCheckpointer()）；测试注入
+//      任意 opaque 值，避免 getCheckpointer → getDb → Electron getApp 抛错。
+// 其余依赖（heartbeat / 子 agent 工厂 / 事件中间件）在测试场景下会被注入的 fake
+// factory 短路（createDeepAgent 返回 noop agent，streamEvents 立即结束，不进真实
+// 工具/LLM 调用），故无需单独 seam。
+
+/**
+ * deepagents 工厂的可注入形态。与 `deepagents.createDeepAgent` 同形，但 model/tools
+ * 等字段放宽为 unknown——测试只断言 model 引用透传，不关心其余结构。
+ */
+export type DeepAgentFactory = (params: {
+  name?: string;
+  model?: unknown;
+  tools?: unknown;
+  systemPrompt?: unknown;
+  checkpointer?: unknown;
+  subagents?: unknown;
+  middleware?: unknown;
+  contextSchema?: unknown;
+}) => DeepAgent;
+
+/**
+ * DB 句柄的可注入形态——等价于 better-sqlite3 的 Database（`ReturnType<typeof getDb>`）。
+ * 用 alias 透传真实类型而非自造最小结构：runDeepAgentTask 内部把 db 透传给
+ * startHeartbeat / maybeTriggerSummary 等，这些签名要的是完整 Database；保持类型
+ * 一致让测试注入的 mock 也走同一签名（测试用 `as unknown as DeepAgentDbContext` 桩）。
+ */
+export type DeepAgentDbContext = ReturnType<typeof getDb>;
+
+// 默认指向真实工厂；测试通过 __setDeepAgentFactory 替换。
+let deepAgentFactory: DeepAgentFactory = (params) => createDeepAgent(params as Parameters<typeof createDeepAgent>[0]);
+// 默认指向真实 getDb；测试通过 __setDeepAgentDbContext 替换。
+let dbContext: DeepAgentDbContext | undefined;
+// 默认 undefined（走真实 getCheckpointer）；测试通过 __setCheckpointerOverride 注入。
+let checkpointerOverride: unknown;
+
+/** 返回当前生效的 DB 句柄——注入则用注入值，否则用真实 getDb()。 */
+function getDbContext(): DeepAgentDbContext {
+  return dbContext ?? getDb();
+}
+
+/** 返回当前生效的 checkpointer——注入则用注入值，否则用真实 getCheckpointer()。 */
+function resolveCheckpointer(): unknown {
+  return checkpointerOverride ?? getCheckpointer();
+}
+
+/**
+ * 【仅测试用】注入 fake deepagents 工厂，验证 options.model 是否透传。
+ * 调用后在 afterEach 调 `__resetDeepAgentSeam` 恢复真实工厂。
+ */
+export function __setDeepAgentFactory(factory: DeepAgentFactory): void {
+  deepAgentFactory = factory;
+}
+
+/**
+ * 【仅测试用】注入 fake DB 句柄，避免 runDeepAgentTask 顶部 INSERT 触真实 SQLite。
+ * 传 undefined 恢复真实 getDb() 路径。
+ */
+export function __setDeepAgentDbContext(db: DeepAgentDbContext | undefined): void {
+  dbContext = db;
+}
+
+/**
+ * 【仅测试用】注入 opaque checkpointer 值，避免 getCheckpointer() → getDb() →
+ * Electron getApp() 在无 Electron 环境下抛错。传 undefined 恢复真实 getCheckpointer。
+ */
+export function __setCheckpointerOverride(cp: unknown): void {
+  checkpointerOverride = cp;
+}
+
+/**
+ * 【仅测试用】恢复 deepAgentFactory / dbContext / checkpointerOverride 至生产默认。
+ * 每个 test run 的 afterEach 调用以避免跨用例泄漏。
+ */
+export function __resetDeepAgentSeam(): void {
+  deepAgentFactory = (params) => createDeepAgent(params as Parameters<typeof createDeepAgent>[0]);
+  dbContext = undefined;
+  checkpointerOverride = undefined;
+}
+
 export interface RunDeepAgentTaskOptions {
   projectId?: number;
   sessionId?: number;
@@ -92,6 +184,13 @@ export interface RunDeepAgentTaskOptions {
    * 经 IPC 透传至此），用于构造 multipart HumanMessage。
    */
   files?: Array<{name: string; type: string; bytes: number; content?: string}>;
+  /**
+   * #161/T0: CEO runtime model 注入 seam（pure prefactoring）。
+   * 不传时用默认 createAgentModel()（DeepSeek），传入时 CEO 用注入的 model
+   * 创建 deepagents agent——供 T2（stream 重写）/ T4（架构重构）测试注入 mock model，
+   * 不依赖真实 DeepSeek API。业务调用方（handlers.ts）不传此参数。
+   */
+  model?: ChatOpenAI;
 }
 
 /**
@@ -129,7 +228,8 @@ export async function runDeepAgentTask(
   userGoal: string,
   options: RunDeepAgentTaskOptions = {},
 ): Promise<AgentTask> {
-  const db = getDb();
+  // #161/T0: dbContext seam——默认走真实 getDb()，测试注入 recording mock。
+  const db = getDbContext();
 
   const isResume = options.resumeValue !== undefined;
 
@@ -164,12 +264,16 @@ export async function runDeepAgentTask(
 
   // #124/T4: heartbeat——reaper stuck 判定信号。stream 循环期间定期 touch。
   // finally 清 interval，杜绝 phantom。
-  const stopHeartbeat = startHeartbeat(taskId);
+  // #161/T0: 显式传 db（来自 getDbContext seam）——避免 heartbeat 内部直接调
+  // getDb() 绕过测试注入的 mock。
+  const stopHeartbeat = startHeartbeat(taskId, {db});
 
   try {
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} starting (resume=${isResume}, thread=${threadId})`);
     // 2. 真实模型（#76 切换：DeepSeek via ChatOpenAI）
-    const model = createAgentModel();
+    //    #161/T0: model 注入 seam——options.model 优先（测试用 mock），
+    //    否则回退默认 createAgentModel()。业务调用方不传 model，行为不变。
+    const model = options.model ?? createAgentModel();
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} model created`);
 
     // 3. 构建 CEO system prompt
@@ -218,12 +322,15 @@ export async function runDeepAgentTask(
       mainWindow: options.mainWindow ?? null,
     });
 
-    const agent: DeepAgent = createDeepAgent({
+    // #161/T0: deepAgentFactory seam——默认走真实 createDeepAgent，测试注入
+    // recording fake 验证 model 透传。其余参数（tools/subagents/checkpointer/
+    // middleware）在测试场景下因 fake factory 短路而不会被消费。
+    const agent: DeepAgent = deepAgentFactory({
       name: 'ceo-agent',
       model,
       tools,
       systemPrompt,
-      checkpointer: getCheckpointer(),
+      checkpointer: resolveCheckpointer(),
       subagents,
       middleware: [eventMiddleware],
       contextSchema: z.object({
