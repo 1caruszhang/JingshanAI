@@ -173,8 +173,11 @@ export const AGENTS: AgentCatalogEntry[] = [
   // 链路切到 v2 article-writer + commit_article HITL tool）。
   // #194 / Phase C1：claim-extractor 转 ready（审核链入口——从文章解析 Claim[]，
   // 确定性优先 + LLM 兜底，D4 调和方案）。
+  // #195 / Phase C2：claim-reviewer 转 ready（审核链事实核查——geo-fact-checker +
+  // claim-source-mapping，输出 ReviewResult；geo-fact-checker / claim-source-mapping
+  // 两个 skill 的 ownerAgent 从 review-agent 改归 claim-reviewer）。
   // 其余 v2 subagent（fact_extractor / question_generator / source_discoverer /
-  // claim_reviewer / geo_reviewer / visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
+  // geo_reviewer / visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
   {
     id: 'article-writer',
     nameZh: 'Article Writer Agent',
@@ -215,6 +218,21 @@ export const AGENTS: AgentCatalogEntry[] = [
     // LLM 兜底触发条件 + Claim[] schema）。
     skills: ['claim-extraction'],
     permissionsRead: ['agent_artifacts', 'article_claims', 'enterprise_facts', 'knowledge_entries'],
+    permissionsWrite: [],
+    status: 'ready',
+  },
+  {
+    id: 'claim-reviewer',
+    nameZh: 'Claim Reviewer Agent',
+    nameEn: 'Claim Reviewer Agent',
+    roleZh: 'Claim 事实核查（审核链第二步）',
+    roleEn: 'Claim fact-checking (review chain step 2)',
+    description:
+      'Claim Reviewer Agent（v2 subagent，ADR-0002 / T2 §3 表第 6 个）— 给定文章 artifactId + 其 Claim[]（C1 claim_extractor 落盘），对每条 Claim 做事实核查 + 来源映射，输出 ReviewResult（每条 claim 的 verdict=supported/unsupported/needs_source / confidence / sourceMatches / fixSuggestions + 整体 passed / score / unsupportedClaimIds / riskWarnings）给 CEO，由 CEO 调 apply_review_decision（HITL）落盘。单动作无状态执行器：内部调 geo-fact-checker（LLM 事实核查，verified/partially_verified/outdated/contradicted/uncertain 映射到 supported/needs_source/needs_source/unsupported/needs_source）+ claim-source-mapping（LLM 来源映射，mapClaimSources），仅用 read_articles / read_facts 读上下文，不写库、不调 write_todos（状态地图写入权 CEO-only）。',
+    tools: ['read_articles', 'read_facts'],
+    // 内部 skills：geo-fact-checker（LLM 事实核查）+ claim-source-mapping（LLM 来源映射）。
+    skills: ['geo-fact-checker', 'claim-source-mapping'],
+    permissionsRead: ['agent_artifacts', 'article_claims', 'enterprise_facts'],
     permissionsWrite: [],
     status: 'ready',
   },
@@ -389,7 +407,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-fact-checker',
     description:
       '核查内容中的事实性断言（数字、日期、排名、竞品数据、引述统计），对照可靠来源验证真伪并输出结构化核查报告与修正建议。',
-    ownerAgent: 'review-agent',
+    ownerAgent: 'claim-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -399,7 +417,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'claim-source-mapping',
     name: 'claim-source-mapping',
     description: '为文章中指定的 Claim（断言），从 Evidence Pack 中找出最相关的事实或文档片段来源并给出置信度评分。',
-    ownerAgent: 'review-agent',
+    ownerAgent: 'claim-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,

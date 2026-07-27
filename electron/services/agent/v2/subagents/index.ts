@@ -9,7 +9,7 @@
  *   3. source_discoverer   — Phase C 接通（source-discovery skill）
  *   4. article_writer      — ✅ Phase B1 已落地（#181）
  *   5. claim_extractor     — ✅ Phase C1 已落地（#194，确定性优先 + LLM 兜底）
- *   6. claim_reviewer      — Phase C 接通（geo-fact-checker + claim-source-mapping）
+ *   6. claim_reviewer      — ✅ Phase C2 已落地（#195，geo-fact-checker + claim-source-mapping）
  *   7. geo_reviewer        — Phase C 接通（content/sentiment/multilingual/local-optimizer）
  *   8. visibility_diagnoser — Phase D 接通（visibility-diagnosis skill）
  *
@@ -30,6 +30,7 @@ import {z} from 'zod';
 
 import {articleWriter} from './articleWriter.ts';
 import {claimExtractor} from './claimExtractor.ts';
+import {claimReviewer} from './claimReviewer.ts';
 
 // ── Phase C/D subagent 通用占位 schema ────────────────────────────────────────
 //
@@ -131,20 +132,11 @@ export const sourceDiscoverer: SubAgent = {
 // D4 调和方案）。替换原 NotReadySchema 占位——CEO 派 claim-extractor 现在拿到真实
 // {claims: Claim[]} 而非「Phase C 接通中」结构化错误。
 
-// ── 6. claim_reviewer（Phase C 接通）──────────────────────────────────────────
-
-export const claimReviewer: SubAgent = {
-  name: 'claim-reviewer',
-  description:
-    "审核文章 claim 准确性（事实核查 + 来源映射），输出 ReviewResult 供 CEO 调 apply_review_decision（HITL）落盘。**Phase C 接通中——当前返回结构化错误。**",
-  systemPrompt: buildNotReadyPrompt({
-    name: 'claim-reviewer',
-    role: '审核文章 claim 准确性',
-    plannedPhase: 'Phase C',
-    fallbackHint: 'Phase C 上线后会自动审核 claim；当前 CEO 可直调 apply_review_decision 写人工审核',
-  }),
-  responseFormat: NotReadySchema,
-};
+// ── 6. claim_reviewer — ✅ Phase C2 已落地（import 自 claimReviewer.ts）
+//
+// #195/Phase C2：审核 Claim 事实准确性（geo-fact-checker LLM 事实核查 +
+// claim-source-mapping LLM 来源映射），输出 ReviewResult。替换原 NotReadySchema 占位——
+// CEO 派 claim-reviewer 现在拿到真实 ReviewResult 而非「Phase C 接通中」结构化错误。
 
 // ── 7. geo_reviewer（Phase C 接通）────────────────────────────────────────────
 
