@@ -7,9 +7,10 @@
  *   + CEO AGENT.md 的 intent→subagent 映射表（用于标 planned 状态）
  * - Skill 元数据：skills/<name>/SKILL.md 的 YAML frontmatter（name/description/
  *   risk_level/needsKb/capabilities）
- * - ownerAgent 归属：CEO AGENT.md L366-389 映射表 + article-writer / ReviewAgent 代码里
- *   callSkillLlm({skillDir}) 调用点反推（#185 / Phase B5：v1 ContentAgent 已退役，
- *   skill owner 改归 v2 article-writer）
+ * - ownerAgent 归属：CEO AGENT.md L366-389 映射表 + v2 subagents（article-writer /
+ *   claim-reviewer / geo-reviewer）代码里 callSkillLlm({skillDir}) 调用点反推
+ *   （#185 / Phase B5：v1 ContentAgent 已退役，skill owner 改归 v2 article-writer；
+ *   #198 / Phase C5：v1 ReviewAgent 已退役，skill owner 改归 v2 claim-reviewer）
  * - migrated 状态：mdDrivenRunner.ts 的 SKILL_DIR_TO_VALIDATE 表（只有 title-generation
  *   和 ranking-article-generation 为 true，其余 16 个声明了 route 但尚未接 md-driven runtime）
  *
@@ -123,20 +124,6 @@ export const AGENTS: AgentCatalogEntry[] = [
     skills: [],
     permissionsRead: ['enterprise_facts', 'projects'],
     permissionsWrite: ['question_pools', 'source_decisions'],
-    status: 'ready',
-  },
-  {
-    id: 'review-agent',
-    nameZh: 'Review Agent',
-    nameEn: 'Review Agent',
-    roleZh: 'Claim 审核链 + GEO 质量审核',
-    roleEn: 'Claim review chain & GEO quality review',
-    description:
-      'ReviewAgent — Claim 审核链 + GEO 质量审核子 agent。接收 CEO 派发的审核任务，对已生成文章执行完整审核链：claim.parsing → claim-source-mapping → geo-fact-checker → claim.review → geo.review，产出结构化审核报告。',
-    tools: ['claim_parsing', 'claim_source_mapping', 'geo_fact_check', 'claim_review', 'geo_review'],
-    skills: ['geo-fact-checker', 'claim-source-mapping'],
-    permissionsRead: ['articles', 'article_claims', 'enterprise_facts', 'knowledge_entries'],
-    permissionsWrite: ['article_reviews', 'article_claims'],
     status: 'ready',
   },
   {

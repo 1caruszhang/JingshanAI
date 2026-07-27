@@ -63,7 +63,6 @@ import {
 } from './ceoTools.ts';
 import {createKnowledgeAgent} from './knowledgeAgent.ts';
 import {createFactAgent} from './factAgent.ts';
-import {createReviewAgent} from './reviewAgent.ts';
 import {createPublishAgent} from './publishAgent.ts';
 import {buildPendingTasksPreamble} from './pendingTasksContext.ts';
 import {startHeartbeat} from './heartbeat.ts';
@@ -316,12 +315,16 @@ export async function runDeepAgentTask(
     // 5. 子 agent 列表（#78+ #80+ #82+ #83+ #84+ #85 逐步接入）
     //    #185 / Phase B5：ContentAgent 已退役——文章生成职责流向 v2 的
     //    article_writer subagent（ADR-0002 约束 ② SKILL.md default path）。
+    //    #198 / Phase C5：ReviewAgent 已退役——审核链职责流向 v2 的
+    //    claim_extractor / claim_reviewer / geo_reviewer 三个 subagent
+    //    （C1-C4 已全切到 v2，apply_review_decision HITL 两阶段状态机接线完毕）。
+    //    v1 runtime 在无 review-agent subagent 下降级运行（用户审核走老 IPC
+    //    路径 / draft:review）——Phase D 全清前的并存期可接受状态。
     //    v1 runtime 下文章生成由 commit_article CEO 直调 HITL tool 承担
     //    （HITL 全在工具层，T2 D1）。taskId 通过 PublishAgent 闭包注入。
     const subagents = [
       createKnowledgeAgent(),
       createFactAgent(),
-      createReviewAgent(),
       // #125/T5-impl: PublishAgent —— 发布计划（HITL）+ 执行发布（写 4 列 + fire-and-forget visibility）
       createPublishAgent(taskId),
       // 后续：GeneralPurposeAgent

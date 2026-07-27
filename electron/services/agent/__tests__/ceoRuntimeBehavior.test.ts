@@ -232,12 +232,16 @@ describe('#165/T4 CEO runtime 外部行为 — 拥抱 deepagents 原生架构不
     // #185 / Phase B5：ContentAgent 退役后 v1 subagents 数组从 5 降到 4
     // （knowledge / fact / review / publish）。文章生成职责由 v2 article_writer
     // subagent 承担（ADR-0002），v1 runtime 下 CEO 直调 commit_article HITL tool。
+    // #198 / Phase C5：ReviewAgent 退役后 v1 subagents 数组从 4 降到 3
+    // （knowledge / fact / publish）。审核链职责由 v2 claim_extractor / claim_reviewer /
+    // geo_reviewer 三个 subagent 承担（C1-C4 已全切到 v2）。v1 runtime 在无
+    // review-agent subagent 下降级运行——Phase D 全清前的并存期可接受状态。
     await runDeepAgentTask('查我的项目', {model: INJECTED_MODEL});
 
     const last = factory.calls[factory.calls.length - 1]!;
     assert.ok(
-      Array.isArray(last.subagents) && last.subagents.length >= 4,
-      `subagents 应配置至少 4 个子 agent（实际 ${Array.isArray(last.subagents) ? last.subagents.length : 'non-array'}）`,
+      Array.isArray(last.subagents) && last.subagents.length >= 3,
+      `subagents 应配置至少 3 个子 agent（实际 ${Array.isArray(last.subagents) ? last.subagents.length : 'non-array'}）`,
     );
   });
 
