@@ -660,18 +660,27 @@ export async function runDeepAgentTask(
         `[geoAgentDeepAgentRuntime] task ${taskId} interrupted (thread: ${threadId})`,
       );
 
-      // #79: 将中断信息写入 tool_approvals 审计表
+      // #79/#182: 将中断信息写入 tool_approvals 审计表
+      // #182/T3 §1.4 bug 1 修复：旧实现读 irValue.toolName（langchain 不 emit 此字段）
+      // 导致 tool_call_id 列恒为 taskId、approval_type 恒为 'unknown'。改为读
+      // actionRequests 数组（langchain 中间件产出的结构），每条写一行审计：
+      //   - tool_call_id = actionRequest.id（langchain 生成的真实 tool_call_id）
+      //   - approval_type = actionRequest.name（真实工具名）
+      // 对齐 v2 ceoAgentV2.ts:332-345 的修复模式。
       for (const ir of interrupts) {
-        const irValue = ir.value as Record<string, unknown> | undefined;
-        const toolName = (irValue?.toolName ?? irValue?.tool_name ?? 'unknown') as string;
-
-        try {
-          db.prepare(
-            `INSERT INTO tool_approvals (tool_call_id, requested_by, approval_type, status, requested_at)
-             VALUES (?, 'agent', ?, 'requested', datetime('now'))`,
-          ).run(taskId, toolName);
-        } catch (auditErr) {
-          console.warn('[geoAgentDeepAgentRuntime] failed to write tool_approvals audit:', auditErr);
+        const irValue = ir.value as
+          | {actionRequests?: Array<{id?: string; name?: string}>}
+          | undefined;
+        const actionRequests = irValue?.actionRequests ?? [];
+        for (const req of actionRequests) {
+          try {
+            db.prepare(
+              `INSERT INTO tool_approvals (tool_call_id, requested_by, approval_type, status, requested_at)
+               VALUES (?, 'agent', ?, 'requested', datetime('now'))`,
+            ).run(req.id ?? `task-${taskId}-${Date.now()}`, req.name ?? 'unknown');
+          } catch (auditErr) {
+            console.warn('[geoAgentDeepAgentRuntime] failed to write tool_approvals audit:', auditErr);
+          }
         }
       }
 

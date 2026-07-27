@@ -339,8 +339,9 @@ export function createRankingArticleItems(
   artifactId: number,
   projectId: number,
   entries: RankingEntryInput[],
+  dbOverride?: ReturnType<typeof getDb>,
 ): void {
-  const db = getDb();
+  const db = dbOverride ?? getDb();
   const now = new Date().toISOString();
   const insert = db.prepare(
     `INSERT INTO ranking_article_items

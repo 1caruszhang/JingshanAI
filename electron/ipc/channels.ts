@@ -14,7 +14,7 @@ import type {
   EnterpriseFact,
   FactReviewIntent,
   FactStatus,
-  InterruptDecision,
+  InterruptDecisionV2,
   Project,
   PublishRecord,
   PublishStatus,
@@ -306,14 +306,24 @@ export interface IpcChannels {
     projectId?: number;
     title?: string;
     userGoal: string;
+    /**
+     * #182/T3 §2.2: 任务来源标记。'ipc-button' = Dashboard 按钮起的 chat 任务；
+     * 'agent'（默认）= 用户手动打字。写 agent_tasks.origin 列。
+     */
+    origin?: 'agent' | 'ipc-button';
     /** #90: 文件附件列表（名称、类型、字节数、可选的 base64 内容） */
     files?: Array<{name: string; type: string; bytes: number; content?: string}>;
   }) => AgentTask;
   'agentTask:get': (id: number) => AgentTask | null;
   'agentTask:list': (filters?: {projectId?: number; status?: string; limit?: number}) => AgentTask[];
   'agentTask:resume': (id: number, resumeValue?: unknown) => AgentTask;
-  /** #79: Respond to a HITL interrupt with structured decisions (approve/reject per tool). */
-  'agentTask:respondInterrupt': (taskId: number, decisions: InterruptDecision[]) => AgentTask;
+  /**
+   * #79/#182: Respond to a HITL interrupt with langchain-native decisions.
+   *
+   * 项目本地 `{type, note?, editedArgs?}` shape（InterruptDecisionV2），主进程适配层
+   * 翻译为 langchain `{type, message?, editedAction:{name, args}}`。见 T3 §1.3。
+   */
+  'agentTask:respondInterrupt': (taskId: number, decisions: InterruptDecisionV2[]) => AgentTask;
   'agentTask:pause': (id: number) => void;
   'agentTask:cancel': (id: number) => void;
   'agentTask:retry': (id: number) => void;

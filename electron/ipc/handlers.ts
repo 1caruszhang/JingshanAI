@@ -92,7 +92,15 @@ import {
 } from '../services/article/sourceDiscoveryService.ts';
 import {runMdDrivenSkill} from '../services/agent/mdDrivenRunner.ts';
 import {runDeepAgentTask} from '../services/agent/geoAgentDeepAgentRuntime.ts';
+import {runCeoAgentV2Task} from '../services/agent/v2/ceoAgentV2.ts';
 import {hasPendingInterrupt} from '../services/agent/checkpointer.ts';
+// #182/T3 §1.3: HITL resume 适配层——项目本地 {type,note?,editedArgs?} ↔
+// langchain {type,message?,editedAction:{name,args}}。纯函数，独立单测。
+import {
+  parseLastInterrupt,
+  buildLangchainResumeValue,
+  extractActionRequestIds,
+} from './hitlResume.ts';
 import {extractFacts} from '../services/facts/factExtractionService.ts';
 import {runFactOntologySkill} from '../services/facts/factOntologySkill.ts';
 import {confirmFacts, rejectFacts, modifyAndConfirm} from '../services/facts/factReviewService.ts';
@@ -139,6 +147,21 @@ let mainWindow: BrowserWindow | null = null;
 
 export function setMainWindow(win: BrowserWindow | null) {
   mainWindow = win;
+}
+
+/**
+ * #182/T4 §3.2: GEO_AGENT_V2 feature flag——控制 agentTask:run/resume/respondInterrupt
+ * 走 v1 (runDeepAgentTask) 还是 v2 (runCeoAgentV2Task)。
+ *
+ * - 未设置 / 'false' / '0'：走 v1（默认，Phase A 不接管真实流量，acceptance #5）
+ * - 'true' / '1'：走 v2（Phase B 起按 workflow 切换）
+ *
+ * 读取时机：每次调用 isV2Runtime() 时现读 env——支持测试通过 process.env 注入切换，
+ * 不缓存。
+ */
+function isV2Runtime(): boolean {
+  const v = process.env.GEO_AGENT_V2;
+  return v === 'true' || v === '1';
 }
 
 function createHandler<T extends keyof IpcChannels>(
@@ -457,14 +480,17 @@ export function registerIpcHandlers() {
     // #88: fire-and-forget — 先同步创建 task 记录并返回（renderer 立即拿到 taskId
     // 订阅 agentTask:event），再在后台异步执行流式 CEO agent。
     // 这样 reply_delta / plan_created 等事件能在 task 执行期间实时推到 renderer。
+    // #182/T3 §2.2: origin 字段——按钮入口传 'ipc-button'，chat 入口默认 'agent'。
+    //   不传时回退 'agent'，向后兼容现有调用方（acceptance #5）。
+    const origin = validated.origin ?? 'agent';
     const created = db
       .prepare(
         `INSERT INTO agent_tasks (
            session_id, project_id, title, user_goal, status,
            current_objective, last_action, risk_level,
-           failure_count, loop_count, max_loop_count,
+           failure_count, loop_count, max_loop_count, origin,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, 'running', ?, ?, 'low', 0, 0, 12, datetime('now'), datetime('now'))`,
+         ) VALUES (?, ?, ?, ?, 'running', ?, ?, 'low', 0, 0, 12, ?, datetime('now'), datetime('now'))`,
       )
       .run(
         validated.sessionId ?? null,
@@ -473,23 +499,55 @@ export function registerIpcHandlers() {
         validated.userGoal,
         'CEO 分析用户意图',
         null,
+        origin,
       );
     const taskId = Number(created.lastInsertRowid);
     const taskRow = db.prepare('SELECT * FROM agent_tasks WHERE id = ?').get(taskId);
 
     // 后台异步执行（不 await）—— 事件通过 mainWindow.webContents.send 实时推送
-    void runDeepAgentTask(validated.userGoal, {
-      sessionId: validated.sessionId,
-      projectId: validated.projectId,
-      title: validated.title,
-      files: validated.files as
-        | Array<{name: string; type: string; bytes: number; content?: string}>
-        | undefined,
-      mainWindow,
-      taskId,
-    }).catch((err) => {
-      console.error(`[agentTask:run] background execution failed for task ${taskId}:`, err);
-    });
+    // #182/T4 §3.2: GEO_AGENT_V2 feature flag 切换 v1/v2 runtime。
+    if (isV2Runtime()) {
+      // v2 强制 projectId（project-scoped thread，T3 §1.5）。缺失时回退 v1 路径
+      // 而非抛错——保持与 acceptance #5（v1 默认全绿）一致的稳健性。
+      if (validated.projectId !== undefined) {
+        void runCeoAgentV2Task(validated.userGoal, {
+          sessionId: validated.sessionId,
+          projectId: validated.projectId,
+          title: validated.title,
+          mainWindow,
+          taskId,
+        }).catch((err) => {
+          console.error(`[agentTask:run] v2 background execution failed for task ${taskId}:`, err);
+        });
+      } else {
+        // v2 缺 projectId 兜底走 v1（不应发生——按钮/chat 入口都带 projectId）。
+        void runDeepAgentTask(validated.userGoal, {
+          sessionId: validated.sessionId,
+          projectId: validated.projectId,
+          title: validated.title,
+          files: validated.files as
+            | Array<{name: string; type: string; bytes: number; content?: string}>
+            | undefined,
+          mainWindow,
+          taskId,
+        }).catch((err) => {
+          console.error(`[agentTask:run] fallback v1 execution failed for task ${taskId}:`, err);
+        });
+      }
+    } else {
+      void runDeepAgentTask(validated.userGoal, {
+        sessionId: validated.sessionId,
+        projectId: validated.projectId,
+        title: validated.title,
+        files: validated.files as
+          | Array<{name: string; type: string; bytes: number; content?: string}>
+          | undefined,
+        mainWindow,
+        taskId,
+      }).catch((err) => {
+        console.error(`[agentTask:run] background execution failed for task ${taskId}:`, err);
+      });
+    }
 
     return taskRow;
   });
@@ -522,6 +580,7 @@ export function registerIpcHandlers() {
 
   // #77: resume 实现 — 传递 resumeValue 给 runDeepAgentTask
   // #88: fire-and-forget（与 agentTask:run 一致），事件实时推送
+  // #182/T4 §3.2: GEO_AGENT_V2 feature flag 切换 v1/v2 runtime。
   createHandler('agentTask:resume', (params) => {
     const validated = AgentTaskResumeSchema.parse(params);
     const task = db
@@ -533,40 +592,72 @@ export function registerIpcHandlers() {
       `UPDATE agent_tasks SET status = 'running', updated_at = datetime('now') WHERE id = ?`,
     ).run(validated.taskId);
 
-    void runDeepAgentTask(task.user_goal, {
-      sessionId: task.session_id ?? undefined,
-      projectId: task.project_id ?? undefined,
-      title: task.title ?? undefined,
-      resumeValue: validated.resumeValue,
-      mainWindow,
-      taskId: validated.taskId,
-    }).catch((err) => {
-      console.error(`[agentTask:resume] background execution failed for task ${validated.taskId}:`, err);
-    });
+    if (isV2Runtime() && task.project_id !== null) {
+      void runCeoAgentV2Task(task.user_goal, {
+        sessionId: task.session_id ?? undefined,
+        projectId: task.project_id,
+        title: task.title ?? undefined,
+        // agentTask:resume 的 resumeValue 是 raw（调用方直接传 langchain shape），
+        // 与 respondInterrupt 的适配层翻译不同。这里透传给 v2 runtime。
+        resumeValue: validated.resumeValue as {decisions: import('@/types/domain').InterruptDecisionV2[]} | undefined,
+        mainWindow,
+        taskId: validated.taskId,
+      }).catch((err) => {
+        console.error(`[agentTask:resume] v2 background execution failed for task ${validated.taskId}:`, err);
+      });
+    } else {
+      void runDeepAgentTask(task.user_goal, {
+        sessionId: task.session_id ?? undefined,
+        projectId: task.project_id ?? undefined,
+        title: task.title ?? undefined,
+        resumeValue: validated.resumeValue,
+        mainWindow,
+        taskId: validated.taskId,
+      }).catch((err) => {
+        console.error(`[agentTask:resume] background execution failed for task ${validated.taskId}:`, err);
+      });
+    }
 
     return task;
   });
 
-  // #79: HITL interrupt response — 用户审批中断工具后恢复执行
+  // #79/#182: HITL interrupt response — 用户审批中断工具后恢复执行
   // #88: fire-and-forget（与 agentTask:run 一致），事件实时推送
+  // #182/T3 §1.3: resume shape 对齐 langchain 原生——decisions {type,note?,editedArgs?}
+  //   经 buildLangchainResumeValue 翻译为 {type,message?,editedAction:{name,args}}。
+  // #182/T3 §1.4 bug 1: tool_approvals 用 actionRequests[i].id（真实 tool_call_id）
+  //   而非 taskId 定位——对齐 v2 ceoAgentV2.ts:332-345 的修复模式。
+  // #182/T4 §3.2: GEO_AGENT_V2 feature flag 切换 v1/v2 runtime。
   createHandler('agentTask:respondInterrupt', (params) => {
     const validated = AgentTaskInterruptRespondSchema.parse(params);
     const task = db
       .prepare('SELECT * FROM agent_tasks WHERE id = ?')
-      .get(validated.taskId) as AgentTask | undefined;
+      .get(validated.taskId) as (AgentTask & {interrupt_data_json?: string | null}) | undefined;
     if (!task) throw new Error(`Task ${validated.taskId} not found`);
 
-    // 更新 tool_approvals 审计表
-    for (const decision of validated.decisions) {
+    // 解析最近一次 interrupt 的 actionRequests（容错：parse 失败返回 null）。
+    const lastInterrupt = parseLastInterrupt(task.interrupt_data_json ?? null);
+    // 提取 (tool_call_id, tool_name) 对，用于 tool_approvals 审计更新。
+    const actionRequestIds = extractActionRequestIds(lastInterrupt, validated.taskId);
+
+    // 更新 tool_approvals 审计表——按 actionRequests[i] 顺序匹配 decisions[i]。
+    // 若 interrupt_data_json 解析失败（actionRequestIds 为空数组），跳过审计更新
+    // 但不阻塞 resume（T3 §1.3 兜底策略：parse 失败仍让用户继续）。
+    for (let i = 0; i < validated.decisions.length; i++) {
+      const decision = validated.decisions[i];
+      const auditTarget = actionRequestIds[i];
+      if (!auditTarget) continue;
       try {
-        const newStatus = decision.decision === 'approve' ? 'approved' : 'rejected';
+        const newStatus = decision.type === 'approve' || decision.type === 'edit'
+          ? 'approved'
+          : 'rejected';
         db.prepare(
           `UPDATE tool_approvals SET
              status = ?,
              reviewer_note = ?,
              reviewed_at = datetime('now')
            WHERE tool_call_id = ? AND approval_type = ? AND status = 'requested'`,
-        ).run(newStatus, decision.reason ?? null, validated.taskId, decision.toolName);
+        ).run(newStatus, decision.note ?? null, auditTarget.toolCallId, auditTarget.toolName);
       } catch (auditErr) {
         console.warn('[handlers] failed to update tool_approvals:', auditErr);
       }
@@ -576,17 +667,35 @@ export function registerIpcHandlers() {
       `UPDATE agent_tasks SET status = 'running', updated_at = datetime('now') WHERE id = ?`,
     ).run(validated.taskId);
 
-    // 将 decisions 封装为 resumeValue 传给 LangGraph Command({resume: ...})
-    void runDeepAgentTask(task.user_goal, {
-      sessionId: task.session_id ?? undefined,
-      projectId: task.project_id ?? undefined,
-      title: task.title ?? undefined,
-      resumeValue: {decisions: validated.decisions},
-      mainWindow,
-      taskId: validated.taskId,
-    }).catch((err) => {
-      console.error(`[agentTask:respondInterrupt] background execution failed for task ${validated.taskId}:`, err);
-    });
+    // 翻译项目本地 decisions 为 langchain 原生 resumeValue。
+    // lastInterrupt 为 null（parse 失败）时，buildLangchainResumeValue 内部兜底
+    // edit→approve（因 actionRequests 为空，editedAction.name='unknown'）——
+    // 这是最安全的兜底，不阻塞用户。
+    const resumeValue = buildLangchainResumeValue(validated.decisions, lastInterrupt);
+
+    if (isV2Runtime() && task.project_id !== null) {
+      void runCeoAgentV2Task(task.user_goal, {
+        sessionId: task.session_id ?? undefined,
+        projectId: task.project_id,
+        title: task.title ?? undefined,
+        resumeValue,
+        mainWindow,
+        taskId: validated.taskId,
+      }).catch((err) => {
+        console.error(`[agentTask:respondInterrupt] v2 background execution failed for task ${validated.taskId}:`, err);
+      });
+    } else {
+      void runDeepAgentTask(task.user_goal, {
+        sessionId: task.session_id ?? undefined,
+        projectId: task.project_id ?? undefined,
+        title: task.title ?? undefined,
+        resumeValue,
+        mainWindow,
+        taskId: validated.taskId,
+      }).catch((err) => {
+        console.error(`[agentTask:respondInterrupt] background execution failed for task ${validated.taskId}:`, err);
+      });
+    }
 
     return task;
   });

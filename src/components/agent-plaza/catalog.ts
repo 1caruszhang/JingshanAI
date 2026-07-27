@@ -65,7 +65,10 @@ export interface SkillCatalogEntry {
   capabilities: string[];
 }
 
-// ── 7 个 Agent（5 ready + 2 planned）─────────────────────────────────────────
+// ── Agent 清单（v1 5 ready + 2 planned + v2 article-writer planned = 8 条目）──
+// v2 subagent（ADR-0002）与 v1 并存：Phase A walking skeleton 不接管真实流量，
+// Phase B article 链路切换后 article-writer 转 ready，其余 v2 subagent 按 B/C/D 进度
+// 逐个补条目。T4 §2.1 退役清单——Phase B5 删 v1 时清理 catalog 旧条目。
 
 export const AGENTS: AgentCatalogEntry[] = [
   {
@@ -201,6 +204,39 @@ export const AGENTS: AgentCatalogEntry[] = [
     tools: [],
     skills: [],
     permissionsRead: [],
+    permissionsWrite: [],
+    status: 'planned',
+  },
+  // ── v2 subagents（ADR-0002 / T2 §3 重设计，Phase B5 起逐步 ready）──────────────
+  //
+  // v2 subagent 与 v1 5 个 subagent 并存于 catalog（T4 §2.1 退役清单——Phase B5
+  // 删 v1 时一并清理 catalog 旧条目）。v2 条目 status='planned'——Phase A walking
+  // skeleton 不接管真实流量，Phase B article 链路切换后 article-writer 先转 ready，
+  // 其余 v2 subagent 按 Phase B/C/D 进度逐个转 ready。
+  {
+    id: 'article-writer',
+    nameZh: 'Article Writer Agent',
+    nameEn: 'Article Writer Agent',
+    roleZh: '文章起草',
+    roleEn: 'Article drafting',
+    description:
+      'Article Writer Agent（v2 subagent，ADR-0002 / T2 §3 表第 4 个）— 按 articleType（ranking/news/review/consultation）为项目起草全文。单动作无状态执行器：内部加载 ranking 4 步 / typed 1 步 + title-generation + geo-citation-writer + geo-structured-writer skills，仅用 read_facts / read_knowledge 读上下文，返回 ArticleDraft 给 CEO，由 CEO 调 commit_article（HITL）落盘。不写库、不审核、不调 write_todos（状态地图写入权 CEO-only）。',
+    tools: ['read_facts', 'read_knowledge'],
+    // 内部 skills（T2 §4.1 沿用 + D3 拆分）：ranking 4 步 + typed 3 步 +
+    // title-generation + geo-citation-writer + geo-structured-writer = 10 个。
+    skills: [
+      'ranking-theme-selection',
+      'ranking-criteria-generation',
+      'ranking-reason-generation',
+      'ranking-article-generation',
+      'news-article-generation',
+      'review-article-generation',
+      'consultation-article-generation',
+      'title-generation',
+      'geo-citation-writer',
+      'geo-structured-writer',
+    ],
+    permissionsRead: ['enterprise_facts', 'knowledge_entries', 'projects'],
     permissionsWrite: [],
     status: 'planned',
   },

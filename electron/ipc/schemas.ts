@@ -198,11 +198,16 @@ export const AgentTaskCreateSchema = z.object({
 });
 
 // #90: AgentTaskRun 在 AgentTaskCreate 基础上新增 files 字段
+// #182/T3 §2.2: 新增 origin 字段——区分「按钮起的 chat 任务」(ipc-button) 与
+// 「用户手动打字」(agent，默认)。origin 写入 agent_tasks.origin 列（036 迁移
+// CHECK 已扩值含 'ipc-button'）。不传时 handler 默认 'agent'，向后兼容现有调用方。
 export const AgentTaskRunSchema = z.object({
   sessionId: z.number().int().positive().optional(),
   projectId: z.number().int().positive().optional(),
   title: z.string().optional(),
   userGoal: z.string().min(1),
+  /** 任务来源标记。不传时 handler 默认 'agent'（向后兼容）。 */
+  origin: z.enum(['agent', 'ipc-button']).optional(),
   files: z
     .array(
       z.object({
@@ -229,16 +234,30 @@ export const AgentTaskResumeSchema = z.object({
   resumeValue: z.unknown().optional(),
 });
 
-// #79: HITL interrupt response with structured decisions
+/**
+ * #79/#182: HITL interrupt response — 对齐 langchain 原生 resume shape (T3 §1.3)。
+ *
+ * 项目本地字段名 `{type, note?, editedArgs?}`，主进程适配层（handler）翻译为
+ * langchain `{type, message?, editedAction:{name, args}}`。`toolName` 字段退役——
+ * langchain 按 `decisions[i]` 顺序匹配 `actionRequests[i]`，不靠 toolName 定位。
+ *
+ * langchain 匹配语义：UI 必须按 actionRequests 数组顺序收集 decisions，不能跳过
+ * 单条（要么每条都决策、要么全 reject）——避免顺序错位。
+ *
+ * 见 docs/wayfinder/175/T3-resolution.md §1.3 + T4-resolution.md §2.2。
+ */
 export const AgentTaskInterruptRespondSchema = z.object({
   taskId: z.number().int().positive(),
-  decisions: z.array(
-    z.object({
-      toolName: z.string().min(1),
-      decision: z.enum(['approve', 'reject']),
-      reason: z.string().optional(),
-    }),
-  ),
+  decisions: z
+    .array(
+      z.object({
+        type: z.enum(['approve', 'reject', 'edit']),
+        note: z.string().optional(),
+        /** 仅 type='edit' 时使用——替换的工具参数（langchain editedAction.args）。 */
+        editedArgs: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
+    .min(1),
 });
 
 // Drafts / artifacts

@@ -1,5 +1,5 @@
 import type {IpcChannels} from '../../electron/ipc/channels.ts';
-import type {CeoEvent, InterruptDecision} from '../types/domain.ts';
+import type {CeoEvent, InterruptDecisionV2} from '../types/domain.ts';
 
 /**
  * #127 part 2: dev:web (browser-only, no Electron main process) does not inject
@@ -134,8 +134,11 @@ export const agentTaskApi = {
   get: (id: number) => api.invoke('agentTask:get', id),
   list: (filters?: Parameters<IpcChannels['agentTask:list']>[0]) => api.invoke('agentTask:list', filters),
   resume: (id: number, resumeValue?: unknown) => api.invoke('agentTask:resume', id, resumeValue),
-  /** #79: Respond to a HITL interrupt with structured approve/reject decisions. */
-  respondInterrupt: (taskId: number, decisions: InterruptDecision[]) =>
+  /**
+   * #79/#182: Respond to a HITL interrupt with langchain-native decisions
+   * (InterruptDecisionV2: {type, note?, editedArgs?}). See T3 §1.3.
+   */
+  respondInterrupt: (taskId: number, decisions: InterruptDecisionV2[]) =>
     api.invoke('agentTask:respondInterrupt', taskId, decisions),
   pause: (id: number) => api.invoke('agentTask:pause', id),
   cancel: (id: number) => api.invoke('agentTask:cancel', id),
