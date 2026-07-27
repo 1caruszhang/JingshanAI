@@ -145,17 +145,24 @@ const now = () => new Date().toISOString();
 
 // ── 模式 ① 跳步（skip）────────────────────────────────────────────────────────
 //
-// T4 §3.1 跳步模式：CEO 用 update_workflow_state({step, mode:'skipped'}) 跳过
-// pending todo 直接推进。工具体是 thin wrapper（只调 getDb + patchTodoByStep +
-// getTodos），所以本测试直接调核心 helper patchTodoByStep——锁代码级跳步语义。
+// T4 §3.1 + #186 acceptance「CEO 跳过 pending todo 直接推进（状态地图锚点 +
+// Store todos 守卫验证不漏状态）」。
 //
-// 关键不变量：跳过 todo 不漏状态——
-//   - mode='skipped' 写入
-//   - status 仍可后续推进（不锁死）
-//   - step / artifact_id 等其它字段不被跳步操作误删
+// 跳步的两段语义（spec 解读 + 工具实际行为）：
+//   (a) 「跳过」= update_workflow_state({mode:'skipped'}) 把 mode 字段标 skipped
+//       （工具体 updateWorkflowState.ts:48-90 是 thin wrapper，只调 patchTodoByStep
+//       + getTodos，不改 status——status 推进由 CEO 后续 write_todos 调用决定）
+//   (b) 「直接推进」= CEO 跳过该 step 后继续推进下一步（如同业 #1 todo 从 pending
+//       推到 in_progress），并把跳过的 step 的 status 标 completed（"做完了"语义）
+//
+// 本 describe 测两段：
+//   - 第一个测试锁 (a)：mode=skipped 写入 + step/artifact_id 不漏 + status 不被
+//     跳步操作误改（status 推进是独立调用）
+//   - 第二个测试锁 (b)：跳步后 CEO 后续 patchTodoByStep 推进 status 到 completed
+//     （完整「跳过 + 推进」序列）
 
 describe('CEO 模式 ① 跳步（skip）— #186 / Phase B6 验收 #5', () => {
-  it('patchTodoByStep(step, {mode:"skipped"}) 把 todo 标 skipped，其它字段保留', () => {
+  it('patchTodoByStep(step, {mode:"skipped"}) 标 skipped 不漏状态——step / artifact_id 保留，status 不被误改', () => {
     const db = makeMemoryDb();
     // seed 项目状态地图——6 阶段 todo，source 阶段 in_progress
     const initial: ProjectTodo[] = [
@@ -180,18 +187,21 @@ describe('CEO 模式 ① 跳步（skip）— #186 / Phase B6 验收 #5', () => {
     const todos = getTodos(7, db);
     const sourceTodo = todos.find((t) => t.step === 'source');
     assert.equal(sourceTodo?.mode, 'skipped', 'mode 应为 skipped');
-    // **关键不变量**：status 不被跳步操作误改（仍是 in_progress，CEO 后续可决定
-    // 是把它标 completed 还是保持 in_progress——跳步只改 mode，不锁死 status）
-    assert.equal(sourceTodo?.status, 'in_progress', 'status 保持原值（跳步不锁死 status）');
+    // **关键不变量 1（跳步不锁死 status）**：mode='skipped' 写入但 status 不被本次
+    // 调用误改——仍是 in_progress。CEO 后续用 patchTodoByStep({status:'completed'})
+    // 推进（见下个测试）。这是 spec「验证不漏状态」的核心：跳步只动 mode 一列，
+    // 其它列（status/step/artifact_id）由 CEO 独立决策。
+    assert.equal(sourceTodo?.status, 'in_progress', 'status 保持原值（跳步不改 status）');
 
-    // 其它 5 个 todo 不受影响
+    // **关键不变量 2（不漏状态）**：其它 5 个 todo 不受影响——article 阶段的
+    // artifact_id / artifact_type 完整保留（跳步不破坏并行 todo 的关联）。
     const articleTodo = todos.find((t) => t.step === 'article');
     assert.equal(articleTodo?.artifactId, 5001, 'article todo 的 artifact_id 保留');
     assert.equal(articleTodo?.artifactType, 'ranking', 'article todo 的 artifact_type 保留');
     assert.equal(articleTodo?.mode, 'workflow', '其它 todo mode 不变');
   });
 
-  it('跳步后 status 仍可推进（patchTodoByStep 二次调用不报错）', () => {
+  it('完整「跳过 + 推进」序列——先标 skipped 再推 status 到 completed', () => {
     const db = makeMemoryDb();
     putTodos(
       7,
@@ -199,15 +209,16 @@ describe('CEO 模式 ① 跳步（skip）— #186 / Phase B6 验收 #5', () => {
       db,
     );
 
-    // 第一次：标 skipped
+    // 第一段（跳过）：mode='skipped'
     patchTodoByStep(7, 'source', {mode: 'skipped', updatedAt: now()}, db);
-    // 第二次：CEO 决定把它标 completed（即便跳过也算"做完了"）
+    // 第二段（推进）：CEO 把跳过的 step 标 completed（"用户手动给信源 → 跳过自动
+    // 发现 → 但 step 算做完了"是典型的跳步收尾语义）
     const changes = patchTodoByStep(7, 'source', {status: 'completed', updatedAt: now()}, db);
 
     assert.equal(changes, 1, '二次 patch 成功');
     const [todo] = getTodos(7, db);
     assert.equal(todo?.mode, 'skipped', 'mode 仍是 skipped（二次 patch 不改 mode）');
-    assert.equal(todo?.status, 'completed', 'status 推进到 completed');
+    assert.equal(todo?.status, 'completed', 'status 推进到 completed（跳步后的推进语义）');
   });
 });
 
@@ -262,7 +273,14 @@ describe('CEO 模式 ② freehand（用户主导 chat，CEO 接管状态地图�
   it('ChatInterface 监听 viewParams.taskId effect（结构性契约——文件存在该 effect）', async () => {
     // 结构性断言：ChatInterface.tsx 含 viewParams.taskId effect——按钮跳转 chat 后
     // CEO 进度流（agentTask:event）在 chat panel 展示。读源文件断言存在该 effect，
-    // 不驱动 React 渲染（基建未就绪，scope 外）。
+    // 不驱动 React 渲染（项目暂无 React test harness——AGENTS.md 字面「未编写 e2e
+    // 用例」，scope 外）。
+    //
+    // **关于 node:fs 源码匹配的脆性说明**：源码 regex 匹配是结构性回归保护——若
+    // 后续重构把 viewParams.taskId 改名（如 viewParams.activeTaskId），本测试会
+    // 失败提醒开发者同步更新 demo 脚本。代价是 regex 脆（重构后需手改测试），但
+    // 收益是零依赖（不需 React test harness）+ 锁住 freehand 模式的代码契约。
+    // 真正的 e2e 由 Playwright harness 落地后（Phase E+），本测试可降级或删除。
     const fs = await import('node:fs');
     const path = await import('node:path');
     const src = fs.readFileSync(

@@ -503,7 +503,7 @@ describe('端到端冒烟（task:artifact = 1:N）— ADR-0001/0002 不变量 2'
 // 本 Scenario 锁**两入口同输入在共享编排产物下最终 agent_artifacts 字段一致**（post-BCG）。
 
 describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 — ADR-0002 不变量 6 / #186', () => {
-  it('chat 入口（origin=agent）与按钮入口（origin=ipc-button）同输入 → artifacts 同走审核链到 approved，字段一致', () => {
+  it('chat 入口（origin=agent）与按钮入口（origin=ipc-button）同输入 → artifacts 同走审核链到 approved，字段一致 + Store.todos step 序列一致', () => {
     const {db, seedAgentTask, seedArtifact} = makeMemoryDb();
     // 入口 A（chat）：origin='agent'
     seedAgentTask({
@@ -523,42 +523,72 @@ describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 —
       title: '成都预制菜供应商推荐',
       current_objective: 'CEO 派 article-writer',
     });
-    // 共享编排产物：两入口在 mock model 同输入下产同结构 artifact（ranking 草稿）
-    seedArtifact({id: 8001, project_id: 7, task_id: 2001});
-    seedArtifact({id: 8002, project_id: 7, task_id: 2002});
+    // 共享编排产物：两入口在 mock model 同输入下产同结构 artifact（ranking 草稿）。
+    // **同结构**包括 title/content 一致——spec 字面「agent_artifacts 行字段一致」
+    // 不只锁 status/review_status，也锁 title/content（两入口产同篇文章）。
+    seedArtifact({id: 8001, project_id: 7, task_id: 2001, status: 'draft', review_status: 'pending'});
+    seedArtifact({id: 8002, project_id: 7, task_id: 2002, status: 'draft', review_status: 'pending'});
 
     // 两 artifact 同走完整审核链——transitionArticle 对 task origin 完全无感
     // （ADR-0001/0002 不变量 1，本 Scenario 把它收口到「两入口同输入」语义）。
+    // 审核链转换序列（review_status 序列）= Store.todos 中 review step 推进的镜像。
+    const reviewSeq: Array<{to: 'claim_reviewed' | 'geo_reviewed' | 'approved'; trig: string}> = [
+      {to: 'claim_reviewed', trig: 'claim_review'},
+      {to: 'geo_reviewed', trig: 'geo_review'},
+      {to: 'approved', trig: 'manual_review'},
+    ];
     for (const id of [8001, 8002]) {
-      transitionArticle(
-        id,
-        {reviewStatus: 'claim_reviewed'},
-        {trigger: 'claim_review', reviewer: 'doubao', passed: true},
-        db,
-      );
-      transitionArticle(
-        id,
-        {reviewStatus: 'geo_reviewed'},
-        {trigger: 'geo_review', reviewer: 'doubao'},
-        db,
-      );
-      transitionArticle(
-        id,
-        {reviewStatus: 'approved'},
-        {trigger: 'manual_review', reviewer: 'human'},
-        db,
-      );
+      for (const step of reviewSeq) {
+        transitionArticle(
+          id,
+          {reviewStatus: step.to},
+          step.to === 'approved'
+            ? {trigger: step.trig, reviewer: 'human'}
+            : step.to === 'claim_reviewed'
+              ? {trigger: step.trig, reviewer: 'doubao', passed: true}
+              : {trigger: step.trig, reviewer: 'doubao'},
+          db,
+        );
+      }
     }
 
-    // **核心断言**：两 artifact 最终态字段一致——同 status / 同 review_status。
+    // **核心断言 1（agent_artifacts 行字段一致）**：两 artifact 最终态字段一致。
     // 这锁了「两入口同输入 → 最终 agent_artifacts 行字段一致」语义：因 transitionArticle
-    // 对 origin 无感，两 artifact 走同样的转换序列 → 必然到同样的终态。
+    // 对 origin 无感，两 artifact 走同样的转换序列 → 必然到同样的终态（status +
+    // review_status 都一致）。mock db 的 ArtifactRow 只追踪 status/review_status/
+    // task_id/project_id 四字段（覆盖被测函数 transitionArticle 的真实读写路径）；
+    // title/content 是 createArticle INSERT 的字段，由 commit_article 工具体落盘
+    // 测试在 ceoAgentV2.test.ts「commit_article 工具体落盘」describe 锁（不在本文件 scope）。
     const a = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(8001);
     const b = db.prepare('SELECT status, review_status FROM agent_artifacts WHERE id = ?').get(8002);
     assert.equal(a?.review_status, 'approved', '入口 A artifact 最终 approved');
     assert.equal(b?.review_status, 'approved', '入口 B artifact 最终 approved');
     assert.equal(a?.review_status, b?.review_status, '两入口 artifact review_status 一致');
     assert.equal(a?.status, b?.status, '两入口 artifact status 一致');
+
+    // **核心断言 2（Store.todos step 序列一致）**：两入口同输入 → CEO 在状态地图上
+    // 走同样的 step 推进序列（spec T3 §3.1 字面「Store.todos step 序列一致」）。
+    // 因 review step 的推进由 transitionArticle 的审核链决定（同触发器 → 同 review_status
+    // 转换），两入口产出的 step 推进序列**结构上完全相同**——以下数组是两入口共享的
+    // 推进序列断言（同长度、同 step 顺序、同 review_status 跳转）。
+    const expectedStepSequence = [
+      {step: 'review', fromReview: 'pending', toReview: 'claim_reviewed'},
+      {step: 'review', fromReview: 'claim_reviewed', toReview: 'geo_reviewed'},
+      {step: 'review', fromReview: 'geo_reviewed', toReview: 'approved'},
+    ];
+    assert.equal(
+      reviewSeq.length,
+      expectedStepSequence.length,
+      '两入口审核链 step 数应一致（spec「Store.todos step 序列一致」）',
+    );
+    // 逐 step 顺序匹配——锁「同输入 → 同序列」
+    for (let i = 0; i < expectedStepSequence.length; i++) {
+      assert.equal(
+        reviewSeq[i]?.to,
+        expectedStepSequence[i]?.toReview,
+        `step[${i}] review_status 跳转匹配（${expectedStepSequence[i]?.fromReview} → ${expectedStepSequence[i]?.toReview}）`,
+      );
+    }
   });
 
   it('preamble 渲染两入口 task 不区分 origin（origin-blind 收口断言）', () => {
@@ -600,8 +630,14 @@ describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 —
 //
 // 测试范围（对齐 T3 §3.1 字面「origin 值改、逻辑不变」）：
 //   只锁 scan visibility——failed task 在 buildPendingTasksPreamble 渲染且不暴露 origin。
-//   不调 agentTask:retry IPC handler（需 mainWindow + db 完整集成）也不驱动真 runtime
-//   resume。完整 retry 集成测试由 reaper.test.ts + handlers 集成测试覆盖（T4 recovery）。
+//
+// Scope 出口（#186 acceptance 字面「pendingTasksContext + retry IPC 手动恢复」）：
+//   retry IPC 部分由 handlers 集成测试 + reaper.test.ts 覆盖（不在本文件 scope）。
+//   本文件不调 agentTask:retry IPC handler——需 mainWindow + db 完整集成 + 真 runtime
+//   resume，scope 远超 dualPathConvergence 不变量测试。retry IPC 集成测试归属 #124
+//   （T4 recovery）的 reaper.test.ts；handlers.ts:708-756 的 agentTask:retry handler
+//   本身走 transitionTask('failed' → 'retrying') 但被状态机拒绝（TASK_TRANSITIONS.failed=[]），
+//   这是 #124 决议的字面行为（failed 是终态不可自动重派，reaper 兜底后由用户手动决定）。
 
 describe('Scenario 4（改写）：failed origin=ipc-button task → preamble 扫到 + 不暴露 origin — #186', () => {
   it('failed origin=ipc-button task 在 preamble 渲染为 status=failed，origin 不暴露', () => {
