@@ -176,8 +176,11 @@ export const AGENTS: AgentCatalogEntry[] = [
   // #195 / Phase C2：claim-reviewer 转 ready（审核链事实核查——geo-fact-checker +
   // claim-source-mapping，输出 ReviewResult；geo-fact-checker / claim-source-mapping
   // 两个 skill 的 ownerAgent 从 review-agent 改归 claim-reviewer）。
+  // #196 / Phase C3：geo-reviewer 转 ready（审核链 GEO 维度审核 + 条件性优化——8 维
+  // 引用就绪度评分 + 仅低分维度触发 optimizer，输出 GeoReviewResult；4 个 GEO optimizer
+  // skill 的 ownerAgent 从 article-writer 改归 geo-reviewer）。
   // 其余 v2 subagent（fact_extractor / question_generator / source_discoverer /
-  // geo_reviewer / visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
+  // visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
   {
     id: 'article-writer',
     nameZh: 'Article Writer Agent',
@@ -233,6 +236,27 @@ export const AGENTS: AgentCatalogEntry[] = [
     // 内部 skills：geo-fact-checker（LLM 事实核查）+ claim-source-mapping（LLM 来源映射）。
     skills: ['geo-fact-checker', 'claim-source-mapping'],
     permissionsRead: ['agent_artifacts', 'article_claims', 'enterprise_facts'],
+    permissionsWrite: [],
+    status: 'ready',
+  },
+  {
+    id: 'geo-reviewer',
+    nameZh: 'GEO Reviewer Agent',
+    nameEn: 'GEO Reviewer Agent',
+    roleZh: 'GEO 维度审核 + 条件性优化（审核链第三步）',
+    roleEn: 'GEO review + conditional optimization (review chain step 3)',
+    description:
+      'GEO Reviewer Agent（v2 subagent，ADR-0002 / T2 §3 表第 7 个）— 给定文章 artifactId，做 GEO 维度审核（8 维引用就绪度评分：directAnswer/entityRich/structuredFormat/factDense/faqFormatted/definitionClarity/authoritativeVoice/scannable）+ 条件性优化（仅当某维度分数低于阈值 7 才触发 geo-content-optimizer / geo-sentiment-optimizer / geo-multilingual-optimizer / geo-local-optimizer 中对应的 optimizer 产出改写内容，T2 D3 新行为，不是无条件全跑 4 个），输出 GeoReviewResult（score 0-100 + dimensionScores 8 维 + passed + suggestions + risks + optimizations[] + conditionalOptimizationApplied）给 CEO，由 CEO 调 apply_review_decision（HITL，stage=geo）落盘。单动作无状态执行器：内部调 4 个 GEO optimizer skill（审完再改，D3 拆分迁入），仅用 read_articles 读上下文，不写库、不调 write_todos（状态地图写入权 CEO-only）。',
+    tools: ['read_articles'],
+    // 内部 skills（T2 D3 拆分迁入）：4 个 GEO optimizer——「审完再改」（与 article_writer
+    // 的 citation/structured-writer 生成期「写得对」职责不同）。
+    skills: [
+      'geo-content-optimizer',
+      'geo-sentiment-optimizer',
+      'geo-multilingual-optimizer',
+      'geo-local-optimizer',
+    ],
+    permissionsRead: ['agent_artifacts', 'enterprise_facts'],
     permissionsWrite: [],
     status: 'ready',
   },
@@ -364,7 +388,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-content-optimizer',
     description:
       '审计并优化现有内容以最大化其在 ChatGPT、Perplexity、Gemini 等 AI 平台的被引用率，输出引用就绪度评分、问题清单与结构化改写建议。',
-    ownerAgent: 'article-writer',
+    ownerAgent: 'geo-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -374,7 +398,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     id: 'geo-sentiment-optimizer',
     name: 'geo-sentiment-optimizer',
     description: '审计并优化品牌内容中的情感信号，识别负向风险与缺失的正向信号，改善 AI 平台对品牌的刻画与情感倾向。',
-    ownerAgent: 'article-writer',
+    ownerAgent: 'geo-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -385,7 +409,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-multilingual-optimizer',
     description:
       '适配 GEO 内容从源语言到多语言多市场，统一术语映射、页面结构与结构化数据等 AI 信号，确保不同语言的 AI 回答一致引用同一品牌与页面。',
-    ownerAgent: 'article-writer',
+    ownerAgent: 'geo-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,
@@ -396,7 +420,7 @@ export const SKILLS: SkillCatalogEntry[] = [
     name: 'geo-local-optimizer',
     description:
       '制定本地商户的 AI 本地搜索 GEO 优化方案，统筹门店页面、地图列表、评论问答与结构化数据，让 AI 答案准确理解并安全引用门店信息。',
-    ownerAgent: 'article-writer',
+    ownerAgent: 'geo-reviewer',
     riskLevel: 'low',
     needsKb: false,
     migrated: false,

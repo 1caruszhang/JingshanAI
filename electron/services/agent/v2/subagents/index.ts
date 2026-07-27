@@ -10,7 +10,7 @@
  *   4. article_writer      — ✅ Phase B1 已落地（#181）
  *   5. claim_extractor     — ✅ Phase C1 已落地（#194，确定性优先 + LLM 兜底）
  *   6. claim_reviewer      — ✅ Phase C2 已落地（#195，geo-fact-checker + claim-source-mapping）
- *   7. geo_reviewer        — Phase C 接通（content/sentiment/multilingual/local-optimizer）
+ *   7. geo_reviewer        — ✅ Phase C3 已落地（#196，8 维 GEO 评分 + 条件性优化 4 optimizer）
  *   8. visibility_diagnoser — Phase D 接通（visibility-diagnosis skill）
  *
  * Phase B3 验收（#183）只要求 article 链路（CEO → article_writer → commit_article
@@ -31,6 +31,7 @@ import {z} from 'zod';
 import {articleWriter} from './articleWriter.ts';
 import {claimExtractor} from './claimExtractor.ts';
 import {claimReviewer} from './claimReviewer.ts';
+import {geoReviewer} from './geoReviewer.ts';
 
 // ── Phase C/D subagent 通用占位 schema ────────────────────────────────────────
 //
@@ -138,20 +139,13 @@ export const sourceDiscoverer: SubAgent = {
 // claim-source-mapping LLM 来源映射），输出 ReviewResult。替换原 NotReadySchema 占位——
 // CEO 派 claim-reviewer 现在拿到真实 ReviewResult 而非「Phase C 接通中」结构化错误。
 
-// ── 7. geo_reviewer（Phase C 接通）────────────────────────────────────────────
-
-export const geoReviewer: SubAgent = {
-  name: 'geo-reviewer',
-  description:
-    "对文章做 GEO 维度审核（含条件性优化：content/sentiment/multilingual/local-optimizer），输出 GeoReviewResult 供 CEO 调 apply_review_decision（HITL）落盘。**Phase C 接通中——当前返回结构化错误。**",
-  systemPrompt: buildNotReadyPrompt({
-    name: 'geo-reviewer',
-    role: 'GEO 维度审核（含条件性优化）',
-    plannedPhase: 'Phase C',
-    fallbackHint: 'Phase C 上线后会自动 GEO 评分；当前 CEO 可直调 apply_review_decision 写人工审核',
-  }),
-  responseFormat: NotReadySchema,
-};
+// ── 7. geo_reviewer — ✅ Phase C3 已落地（import 自 geoReviewer.ts）
+//
+// #196/Phase C3：对文章做 GEO 维度审核（8 维引用就绪度评分）+ 条件性优化（仅当某维度
+// 分数低于阈值 7 才触发 geo-content-optimizer / geo-sentiment-optimizer /
+// geo-multilingual-optimizer / geo-local-optimizer 中对应的 optimizer 产出改写内容，
+// T2 D3 新行为，v1 review 链没有）。替换原 NotReadySchema 占位——CEO 派 geo-reviewer
+// 现在拿到真实 GeoReviewResult 而非「Phase C 接通中」结构化错误。
 
 // ── 8. visibility_diagnoser（Phase D 接通）────────────────────────────────────
 

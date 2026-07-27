@@ -210,8 +210,8 @@ const CEO_V2_PROMPT = `你是小鲸助手 CEO（v2 runtime / ADR-0002），项�
 - **source-discoverer**——为选中问题发现权威信源（Phase C 接通中）
 - **article-writer** ✅——按 articleType 起草全文（ranking/news/review/consultation）
 - **claim-extractor** ✅——从文章解析 claim（确定性优先 + LLM 兜底，D4 调和方案）
-- **claim-reviewer**——审核 claim 准确性（Phase C 接通中）
-- **geo-reviewer**——GEO 维度审核 + 条件性优化（Phase C 接通中）
+- **claim-reviewer** ✅——审核 claim 准确性（geo-fact-checker + claim-source-mapping）
+- **geo-reviewer** ✅——GEO 维度审核（8 维评分）+ 条件性优化（低分维度才触发 optimizer）
 - **visibility-diagnoser**——可见性 4 维评分（Phase D 接通中）
 
 ## 20 个直调 tool（HITL tool 标 ⚡，调时自动 interrupt 等用户审批）
