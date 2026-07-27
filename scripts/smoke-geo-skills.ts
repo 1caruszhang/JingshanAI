@@ -50,7 +50,7 @@ check('geo-content-optimizer/optimizeContent', () => {
 check('geo-fact-checker/extractCandidateClaims', () => {
   const claims = extractCandidateClaims(sample);
   if (!Array.isArray(claims) || claims.length === 0) throw new Error('no claims extracted');
-  if (!claims[0].claimType || !claims[0].text) throw new Error('bad claim shape');
+  if (!claims[0].contentCategory || !claims[0].text) throw new Error('bad claim shape');
 });
 
 check('geo-structured-writer/structureContent', () => {

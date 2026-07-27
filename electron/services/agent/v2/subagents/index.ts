@@ -8,7 +8,7 @@
  *   2. question_generator  — Phase C 接通（question-pool-generation skill）
  *   3. source_discoverer   — Phase C 接通（source-discovery skill）
  *   4. article_writer      — ✅ Phase B1 已落地（#181）
- *   5. claim_extractor     — Phase C 接通（确定性 parseClaims）
+ *   5. claim_extractor     — ✅ Phase C1 已落地（#194，确定性优先 + LLM 兜底）
  *   6. claim_reviewer      — Phase C 接通（geo-fact-checker + claim-source-mapping）
  *   7. geo_reviewer        — Phase C 接通（content/sentiment/multilingual/local-optimizer）
  *   8. visibility_diagnoser — Phase D 接通（visibility-diagnosis skill）
@@ -29,6 +29,7 @@ import type {SubAgent} from 'deepagents';
 import {z} from 'zod';
 
 import {articleWriter} from './articleWriter.ts';
+import {claimExtractor} from './claimExtractor.ts';
 
 // ── Phase C/D subagent 通用占位 schema ────────────────────────────────────────
 //
@@ -124,20 +125,11 @@ export const sourceDiscoverer: SubAgent = {
 
 // ── 4. article_writer — ✅ Phase B1 已落地（import 自 articleWriter.ts）
 
-// ── 5. claim_extractor（Phase C 接通）─────────────────────────────────────────
-
-export const claimExtractor: SubAgent = {
-  name: 'claim-extractor',
-  description:
-    "从文章解析 claim（确定性规则解析，调 parseClaims TS 函数——非 LLM），输出 Claim[] 供 claim_reviewer 后续审核。**Phase C 接通中——当前返回结构化错误。**",
-  systemPrompt: buildNotReadyPrompt({
-    name: 'claim-extractor',
-    role: '从文章解析 claim',
-    plannedPhase: 'Phase C',
-    fallbackHint: 'Phase C 上线后会自动接入 parseClaims 确定性解析',
-  }),
-  responseFormat: NotReadySchema,
-};
+// ── 5. claim_extractor — ✅ Phase C1 已落地（import 自 claimExtractor.ts）
+//
+// #194/Phase C1：从文章 artifactId 解析结构化 Claim[]（确定性优先 + LLM 兜底，
+// D4 调和方案）。替换原 NotReadySchema 占位——CEO 派 claim-extractor 现在拿到真实
+// {claims: Claim[]} 而非「Phase C 接通中」结构化错误。
 
 // ── 6. claim_reviewer（Phase C 接通）──────────────────────────────────────────
 

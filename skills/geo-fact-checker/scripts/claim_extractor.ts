@@ -7,9 +7,14 @@
  *
  * 由调用方（skill / Agent）决定哪些断言优先验证、如何检索证据、
  * 以及如何应用修正；本模块只做确定性的提取与启发式分类。
+ *
+ * #194/Phase C1 ClaimType 分类法统一：本模块产出的「按内容类型」分类原叫 claimType，
+ * 现统一为 contentCategory（{@link ClaimContentType}），与 articleTypes.ts 的
+ * ClaimContentType 同义。claimType（按断言性质 fact/opinion/inference）是另一个维度，
+ * 由 claimParsingService 主导，不在本模块产出。
  */
 
-export type ClaimType =
+export type ClaimContentType =
   | 'numeric-statistic'
   | 'date'
   | 'ranking'
@@ -20,7 +25,7 @@ export type ClaimType =
 export interface Claim {
   id: string;
   text: string;
-  claimType: ClaimType;
+  contentCategory: ClaimContentType;
 }
 
 const NUMERIC_PATTERN = /\b\d[\d,]*(?:\.\d+)?\b/;
@@ -42,9 +47,9 @@ const FACTUAL_MARKER_KEYWORDS = [
 ];
 
 /**
- * 启发式地将一个句子分类到某个断言类型。
+ * 启发式地将一个句子分类到某个内容类型。
  */
-export function guessClaimType(sentence: string): ClaimType {
+export function guessClaimType(sentence: string): ClaimContentType {
   const lowered = sentence.toLowerCase();
 
   if (RANKING_PATTERN.test(sentence)) {
@@ -129,7 +134,7 @@ export function extractCandidateClaims(text: string, minLength = 20): Claim[] {
     claims.push({
       id: `C${index + 1}`,
       text: s,
-      claimType: guessClaimType(s),
+      contentCategory: guessClaimType(s),
     });
   });
 

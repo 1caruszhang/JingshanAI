@@ -209,7 +209,7 @@ const CEO_V2_PROMPT = `你是小鲸助手 CEO（v2 runtime / ADR-0002），项�
 - **question-generator**——基于已确认事实生成目标问题池（Phase C 接通中）
 - **source-discoverer**——为选中问题发现权威信源（Phase C 接通中）
 - **article-writer** ✅——按 articleType 起草全文（ranking/news/review/consultation）
-- **claim-extractor**——从文章解析 claim（Phase C 接通中）
+- **claim-extractor** ✅——从文章解析 claim（确定性优先 + LLM 兜底，D4 调和方案）
 - **claim-reviewer**——审核 claim 准确性（Phase C 接通中）
 - **geo-reviewer**——GEO 维度审核 + 条件性优化（Phase C 接通中）
 - **visibility-diagnoser**——可见性 4 维评分（Phase D 接通中）

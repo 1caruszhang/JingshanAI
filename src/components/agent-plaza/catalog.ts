@@ -170,8 +170,10 @@ export const AGENTS: AgentCatalogEntry[] = [
   // ── v2 subagents（ADR-0002 / T2 §3 重设计，Phase B5 起逐步 ready）──────────────
   //
   // #185 / Phase B5：article-writer 转 ready（v1 ContentAgent 已退役，文章生成
-  // 链路切到 v2 article-writer + commit_article HITL tool）。其余 v2 subagent
-  // （fact_extractor / question_generator / source_discoverer / claim_extractor /
+  // 链路切到 v2 article-writer + commit_article HITL tool）。
+  // #194 / Phase C1：claim-extractor 转 ready（审核链入口——从文章解析 Claim[]，
+  // 确定性优先 + LLM 兜底，D4 调和方案）。
+  // 其余 v2 subagent（fact_extractor / question_generator / source_discoverer /
   // claim_reviewer / geo_reviewer / visibility_diagnoser）按 Phase C/D 进度逐个转 ready。
   {
     id: 'article-writer',
@@ -197,6 +199,22 @@ export const AGENTS: AgentCatalogEntry[] = [
       'geo-structured-writer',
     ],
     permissionsRead: ['enterprise_facts', 'knowledge_entries', 'projects'],
+    permissionsWrite: [],
+    status: 'ready',
+  },
+  {
+    id: 'claim-extractor',
+    nameZh: 'Claim Extractor Agent',
+    nameEn: 'Claim Extractor Agent',
+    roleZh: '文章 Claim 解析（审核链入口）',
+    roleEn: 'Article claim parsing (review chain entry)',
+    description:
+      'Claim Extractor Agent（v2 subagent，ADR-0002 / T2 §3 表第 5 个）— 从文章 #{artifactId} 逐句解析结构化 Claim（claimText / claimType=按断言性质 fact/opinion/inference / contentCategory=按内容类型 numeric/date/ranking/... / riskLevel / position / sources），输出 {claims: Claim[]} 给 CEO，由 CEO 调 apply_review_decision（HITL）落审核决策。单动作无状态执行器：内部跑确定性 extractCandidateClaims 规则为主路径 + LLM chat() 仅在结果稀疏（< 3 条）时兜底补边缘 case（D4 调和方案），仅用 read_articles 读正文，不写库、不调 write_todos（状态地图写入权 CEO-only）。',
+    tools: ['read_articles'],
+    // 内部 skills：claim-extraction（文档型，非 LLM system prompt——记录确定性规则 +
+    // LLM 兜底触发条件 + Claim[] schema）。
+    skills: ['claim-extraction'],
+    permissionsRead: ['agent_artifacts', 'article_claims', 'enterprise_facts', 'knowledge_entries'],
     permissionsWrite: [],
     status: 'ready',
   },
@@ -386,6 +404,17 @@ export const SKILLS: SkillCatalogEntry[] = [
     needsKb: false,
     migrated: false,
     capabilities: ['map_claim_sources', 'trace_article_claims', 'verify_claim_evidence'],
+  },
+  {
+    id: 'claim-extraction',
+    name: 'claim-extraction',
+    description:
+      '从文章逐句解析结构化 Claim（断言/结论）的确定性优先 + LLM 兜底混合规则文档——记录 parseClaims 的确定性规则、LLM 兜底触发条件、Claim[] schema、输入输出契约。claim_extractor subagent 内部直接调用 parseClaims TS 函数。',
+    ownerAgent: 'claim-extractor',
+    riskLevel: 'low',
+    needsKb: false,
+    migrated: false,
+    capabilities: ['extract_claims', 'classify_claim_type', 'classify_content_category'],
   },
   {
     id: 'geo-schema-gen',
