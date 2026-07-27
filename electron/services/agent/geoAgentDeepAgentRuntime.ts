@@ -20,9 +20,10 @@
  * #81：通过 createCeoEventMiddleware 将执行过程实时推送到 Renderer，
  * agentTask:event 事件流替代旧的 SQLite 轮询 + agentTask:interrupt-pending 单点推送。
  *
- * #88：最终回复改为 streamEvents v3 token 级流式（reply_delta 事件），
- * 中间推理（自我指令/规划/工具调用评估）分离到 thinkingTexts 折叠区。
- * 中间 tool_call 消息的 token 不推 reply_delta，避免推理泄漏到主回复。
+ * #88 / #164/T2：最终回复改为 streamEvents v3 真 token 流式（reply_delta 事件）。
+ * stream 循环直接消费 ChatModelStreamEvent，仅 content-block-delta + text-delta 立即 emit，
+ * 首 token 延迟从"整条消息生成完"降到"第一个 text token"。
+ * 中间推理（reasoning-delta）/ tool_call 参数（block-delta）不 emit，避免推理泄漏到主回复。
  */
 
 import {z} from 'zod';
@@ -30,6 +31,7 @@ import {BrowserWindow} from 'electron';
 import {createDeepAgent} from 'deepagents';
 import type {DeepAgent} from 'deepagents';
 import {HumanMessage} from '@langchain/core/messages';
+import type {ChatModelStreamEvent} from '@langchain/core/language_models/event';
 import {Command, isGraphInterrupt} from '@langchain/langgraph';
 import type {ChatOpenAI} from '@langchain/openai';
 import {getDb} from '../../db/connection.ts';
@@ -339,17 +341,31 @@ export async function runDeepAgentTask(
       }),
     });
 
-    // 7. 流式执行（#88: streamEvents v3 — token 级流式 + 中间推理分离）
-    //    - run.messages 逐条产出 ChatModelStream（每条 AI 消息生命周期）
-    //    - 对每条消息：先 await msg.output 检查 tool_calls，仅最终回复消息回放 text token
+    // 7. 流式执行（#88: streamEvents v3 + #164/T2: 真 token 流式）
+    //    - run.messages 逐条产出 ChatModelStreamHandle（每条 AI 消息生命周期）
+    //    - 对每条消息直接 `for await (const ev of msg)` 消费 ChatModelStreamEvent，
+    //      仅 content-block-delta + delta.type === 'text-delta' 立即 emit
+    //    - reasoning-delta / tool_call blocks / usage 等不 emit（推理与 tool 参数不泄漏到主回复）
+    //    - 不再 await msg.output 整体等待——首字延迟从"整条消息"降到"第一个 text token"
     //    - middleware wrapToolCall 照常 emit plan_created/subagent_dispatched/aggregating
-    //    - afterAgent 在 agent node 完成后 emit completed（含 finalReply + thinkingTexts）
+    //    - completed 事件由第 13 步统一 emit（携带事后提取的 finalReply + thinkingTexts）
     //
     //    #88: contextSchema 校验需要 config.context（非 configurable），
     //    传入 taskId + projectId 供 middleware / 子 agent 读取。
     //
     //    #94: 注入会话历史上下文（SlidingWindowStrategy 裁剪后前缀到 user message）
     //    #96: SummaryWindowStrategy — 先注入 episodic memory 摘要，再拼滑动窗口历史
+    //
+    //    #164/T2 trade-off（AC#3 严格解读）：event 级过滤而非消息级——这是 issue "What
+    //    to build" 明确选择的设计（"通过 event type 过滤实现，不再需要 await msg.output
+    //    整体等待"）。DeepSeek 在 tool_call 消息里把推理放 reasoning 块、tool 参数放
+    //    block-delta，主文本块不夹带 text-delta，故零泄漏。理论上若某 provider 在
+    //    tool_call 消息里夹带主文本 text-delta，那些会被 emit（不严格满足 AC#3 字面）；
+    //    重新引入消息级缓冲会恢复首字延迟，与本 issue 目标冲突，留作后续权衡。
+    //
+    //    API note：issue "What to build" 用 v2 命名（on_chat_model_stream）描述 event
+    //    过滤；实现走 v3 ergonomic API（run.messages → ChatModelStreamHandle →
+    //    ChatModelStreamEvent），等价但更直接——不经 v2 事件名间接寻址。
 
     const memoryPreamble = getMemoryPreamble(options.sessionId, db);
     const history = assembleConversationContext(options.sessionId, userGoal, db);
@@ -408,29 +424,23 @@ export async function runDeepAgentTask(
     const run = await agent.streamEvents(streamInput, streamConfig);
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} streamEvents returned, iterating messages...`);
 
-    // 消费流：逐条 AI 消息，过滤中间 tool_call 消息，只流式最终回复。
-    // #88: 先 await msg.output（消息组装完成）再检查 tool_calls，
-    // 避免 tool_call 消息的早期 text token 作为 reply_delta 泄漏到主回复。
-    // .text 基于 ReplayBuffer，可在 output 解析后回放 token，保留流式渐进体验。
+    // 消费流：逐条 AI 消息，直接遍历 ChatModelStreamEvent。
+    // #164/T2: 不再 await msg.output 整体等待——按 event type 即时过滤：
+    //   - content-block-delta + delta.type === 'text-delta' → 立即 emit（真 token 流式）
+    //   - 其余（reasoning-delta / block-delta(tool 参数) / usage / block-start|finish / …）→ 不 emit
+    // tool_call 消息在 DeepSeek 下不产生 text-delta event（推理走 reasoning 块、
+    // tool 参数走 block-delta），故天然零泄漏到主回复。
     let msgCount = 0;
     for await (const msg of run.messages) {
       msgCount++;
-      console.log(`[geoAgentDeepAgentRuntime] task ${taskId} message #${msgCount} arrived, awaiting output...`);
-      // 等待该消息完整生成（text + toolCalls 都到齐）
-      const finalMsg = await msg.output;
-      const rawToolCalls = (finalMsg as unknown as Record<string, unknown>).tool_calls;
-      const hasToolCalls = Array.isArray(rawToolCalls) && rawToolCalls.length > 0;
-      console.log(`[geoAgentDeepAgentRuntime] task ${taskId} message #${msgCount} output resolved, hasToolCalls=${hasToolCalls}`);
-
-      // 仅当该消息无 tool_calls（是最终回复）时，回放其 text token
-      if (!hasToolCalls) {
-        let tokenCount = 0;
-        for await (const token of msg.text) {
-          emitDelta(token);
+      let tokenCount = 0;
+      for await (const ev of msg as AsyncIterable<ChatModelStreamEvent>) {
+        if (ev.event === 'content-block-delta' && ev.delta.type === 'text-delta') {
+          emitDelta(ev.delta.text);
           tokenCount++;
         }
-        console.log(`[geoAgentDeepAgentRuntime] task ${taskId} message #${msgCount} replayed ${tokenCount} text tokens`);
       }
+      console.log(`[geoAgentDeepAgentRuntime] task ${taskId} message #${msgCount} streamed ${tokenCount} text tokens`);
     }
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} stream loop done (${msgCount} messages)`);
 
