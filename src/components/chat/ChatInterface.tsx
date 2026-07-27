@@ -12,7 +12,6 @@ import { useView } from '@/context/ViewContext';
 import { chatService } from '@/services/chatService';
 import { projectService } from '@/services/projectService';
 import { agentTaskApi } from '@/lib/electron-api';
-import { articleService } from '@/services/articleService';
 import { handleIngestIntent, ingestUploadedFiles } from '@/services/agentKnowledgeIngestService';
 import type { UploadedFile, ChatMessage as UiChatMessage } from '@/lib/file-upload';
 import type { ChatSession } from '@/types/domain';
@@ -47,71 +46,6 @@ interface ChatInterfaceProps {
   selectedModel?: string;
   onModelChange?: (model: string) => void;
   modelList?: string[];
-}
-
-// GEOFlow 收敛（Phase C.4b）：聊天框 article 意图分类。
-//
-// 纯关键词/正则，零 LLM 依赖（前端不能直接 import electron 服务，这里内联一份
-// 精简版——只识别 article 意图，不处理 query/qa，那两档仍走原 agentTask:run
-// CEO runtime）。
-//
-// 命中 article 意图 → 调 pipeline:run（确定性 pipeline，快且无 agentic 循环开销）。
-// 命中但 articleType 解析不出 → 返回 clarificationPrompt，调用方反问用户。
-type ArticleType = 'ranking' | 'news' | 'review' | 'consultation';
-
-type ArticleIntentResult =
-  | {isArticle: false}
-  | {isArticle: true; needsClarification: true; clarificationPrompt: string; candidateTitle?: string; articleType?: undefined}
-  | {isArticle: true; needsClarification: false; articleType: ArticleType; candidateTitle?: string; clarificationPrompt?: undefined};
-
-function classifyArticleIntent(message: string): ArticleIntentResult {
-  const text = message.trim();
-  if (!text) return {isArticle: false};
-
-  const writeVerbs = ['写', '生成', '产出', '创作', '编', '做', '弄', '帮我', '来一', '来篇'];
-  const articleNouns = ['文章', '稿', '文', '内容', '帖子', '文案'];
-
-  const typeSignals: Array<{type: ArticleType; words: string[]}> = [
-    {type: 'ranking', words: ['排行', '排名', '榜单', '榜', '对比', '比较', 'top', 'TOP', 'Top', 'ranking', 'Ranking']},
-    {type: 'news', words: ['新闻', '资讯', '动态', '快讯', '消息', '报道']},
-    {type: 'review', words: ['评测', '测评', '评价', '点评', 'review', 'Review']},
-    {type: 'consultation', words: ['介绍', '说明', '解读', '指南', '攻略', '方案', '咨询']},
-  ];
-
-  const hasWriteVerb = writeVerbs.some((v) => text.includes(v));
-  const hasArticleNoun = articleNouns.some((n) => text.includes(n));
-  const hasTypeSignal = typeSignals.some((sig) =>
-    sig.words.some((w) => text.toLowerCase().includes(w.toLowerCase())),
-  );
-
-  if (!hasWriteVerb || (!hasArticleNoun && !hasTypeSignal)) {
-    return {isArticle: false};
-  }
-
-  // 粗提取候选标题
-  let candidateTitle = text;
-  for (const v of writeVerbs) {
-    if (candidateTitle.startsWith(v)) candidateTitle = candidateTitle.slice(v.length).trim();
-  }
-  candidateTitle = candidateTitle.slice(0, 80);
-
-  const priority: ArticleType[] = ['ranking', 'news', 'review', 'consultation'];
-  const matched = typeSignals
-    .filter((sig) => sig.words.some((w) => text.toLowerCase().includes(w.toLowerCase())))
-    .map((sig) => sig.type);
-  const articleType = priority.find((p) => matched.includes(p));
-
-  if (!articleType) {
-    return {
-      isArticle: true,
-      needsClarification: true,
-      clarificationPrompt:
-        '想写哪类文章？请指定：排行榜（ranking）、资讯（news）、评测（review）、或介绍/指南（consultation）。',
-      candidateTitle,
-    };
-  }
-
-  return {isArticle: true, needsClarification: false, articleType, candidateTitle};
 }
 
 export default function ChatInterface({
@@ -324,49 +258,6 @@ export default function ChatInterface({
     ) => {
       setIsLoading(true);
       setActiveTaskId(null);
-
-      // GEOFlow 收敛（Phase C.4b）：命中 article 意图 → 走确定性 pipeline:run，
-      // 不再跑 CEO agentic 循环（那套慢且脆的根源）。articleType 解析得出 → 直接生成；
-      // 解析不出 → 反问用户。其余意图（qa/query）仍走原 CEO runtime（未在本期瘦身范围）。
-      if (currentProject) {
-        const intent = classifyArticleIntent(userContent);
-        if (intent.isArticle && intent.needsClarification) {
-          // 反问用户类型，不代猜（与 ADR-0001 约定一致）
-          const clarifyMsg: UiChatMessage = {
-            id: `assistant_${Date.now()}`,
-            role: 'assistant',
-            content: intent.clarificationPrompt,
-          };
-          setMessages((prev) => [...prev, clarifyMsg]);
-          setIsLoading(false);
-          return;
-        }
-        if (intent.isArticle && !intent.needsClarification) {
-          try {
-            const result = await articleService.pipelineRun({
-              projectId: currentProject.id,
-              articleType: intent.articleType,
-              targetQuestion: userContent,
-              title: intent.candidateTitle,
-            });
-            const replyMsg: UiChatMessage = {
-              id: `assistant_${Date.now()}`,
-              role: 'assistant',
-              content: `已生成文章「${result.artifact.title ?? intent.candidateTitle ?? '未命名'}」，可在「草稿」中查看。`,
-            };
-            setMessages((prev) => [...prev, replyMsg]);
-          } catch (err) {
-            const errMsg: UiChatMessage = {
-              id: `assistant_${Date.now()}`,
-              role: 'assistant',
-              content: `文章生成失败：${err instanceof Error ? err.message : '未知错误'}`,
-            };
-            setMessages((prev) => [...prev, errMsg]);
-          }
-          setIsLoading(false);
-          return;
-        }
-      }
 
       // #88: 走 CEO Agent Runtime（agentTask:run），替代 Assistant Runtime 流式路径。
       // CEO runtime 用 DeepSeek + deepagents 原生 task 工具 + 子 agent 编排，最终回复
