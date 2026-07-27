@@ -3,6 +3,7 @@ import type {
   DoubaoResponseInput,
   DoubaoResponseResult,
 } from './types.ts';
+import {fetchWithKeepalive} from '../httpClient.ts';
 
 function getConfig(): {apiKey: string; baseUrl: string} {
   const apiKey = process.env.ARK_API_KEY;
@@ -232,7 +233,7 @@ export async function createResponse(
   input: DoubaoResponseInput,
 ): Promise<DoubaoResponseResult> {
   const {apiKey, baseUrl} = getConfig();
-  const response = await fetch(`${baseUrl}/responses`, {
+  const response = await fetchWithKeepalive(`${baseUrl}/responses`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -255,7 +256,7 @@ export async function* streamResponse(
   input: DoubaoResponseInput,
 ): AsyncGenerator<DoubaoProviderStreamEvent> {
   const {apiKey, baseUrl} = getConfig();
-  const response = await fetch(`${baseUrl}/responses`, {
+  const response = await fetchWithKeepalive(`${baseUrl}/responses`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

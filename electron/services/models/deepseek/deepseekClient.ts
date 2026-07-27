@@ -3,6 +3,7 @@ import type {
   DeepSeekChatResult,
   DeepSeekProviderStreamEvent,
 } from './types.ts';
+import {fetchWithKeepalive} from '../httpClient.ts';
 
 function getConfig(): {apiKey: string; baseUrl: string} {
   const apiKey = process.env.DEEPSEEK_API_KEY;
@@ -178,7 +179,7 @@ function mapStreamEvent(raw: Record<string, unknown>): DeepSeekProviderStreamEve
 
 export async function chatCompletion(input: DeepSeekChatInput): Promise<DeepSeekChatResult> {
   const {apiKey, baseUrl} = getConfig();
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await fetchWithKeepalive(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -200,7 +201,7 @@ export async function* streamChatCompletion(
   input: DeepSeekChatInput,
 ): AsyncGenerator<DeepSeekProviderStreamEvent> {
   const {apiKey, baseUrl} = getConfig();
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const response = await fetchWithKeepalive(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
