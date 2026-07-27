@@ -690,7 +690,16 @@ export interface AssistantReasoningStep {
 }
 
 // Agent-first Task Runtime
-/** #79: HITL interrupt decision — user approves or rejects a specific tool. */
+/**
+ * #79: HITL interrupt decision — user approves or rejects a specific tool.
+ *
+ * @deprecated — v1 runtime shape. v2 runtime (ADR-0002 / T4) uses
+ * `InterruptDecisionV2` aligned with langchain native HITLResponse
+ * `{type:'approve'|'reject'|'edit', message?, editedAction?}`. The v1 shape
+ * is retained for the Phase A coexistence period (v1 IPC handler + UI still
+ * use it); Phase B will migrate the handler/UI and retire this type.
+ * See docs/wayfinder/175/T4-resolution.md §2.2 + §6.
+ */
 export interface InterruptDecision {
   /** Tool name that triggered the interrupt (e.g. "fact_extract"). */
   toolName: string;
@@ -698,6 +707,35 @@ export interface InterruptDecision {
   decision: 'approve' | 'reject';
   /** Optional note from the user. */
   reason?: string;
+}
+
+/**
+ * #179/T4: HITL interrupt decision — v2 runtime shape.
+ *
+ * Aligned with langchain native HITLResponse `{decisions: Decision[]}` where
+ * `Decision = {type:'approve'|'reject'|'edit', message?, editedAction?}`. The
+ * main-process adapter layer (Phase B, T3 §1.3) translates this to/from the
+ * langchain shape. Field names localized to project conventions:
+ * - `note?` ↔ langchain `message?`
+ * - `editedArgs?` ↔ langchain `editedAction.args` (name comes from
+ *   `actionRequests[i].name`, not user-supplied)
+ *
+ * langchain matches `decisions[i]` to `actionRequests[i]` by array order, so
+ * UI must collect one decision per actionRequest in order (no skipping).
+ *
+ * See docs/wayfinder/175/T3-resolution.md §1.3 + T4-resolution.md §2.2.
+ */
+export interface InterruptDecisionV2 {
+  /** Decision type. langchain native vocabulary. */
+  type: 'approve' | 'reject' | 'edit';
+  /** Optional user note (langchain `message`). Shown to agent on reject/edit. */
+  note?: string;
+  /**
+   * For `type:'edit'` only — replacement args for the tool call.
+   * langchain adapter wraps as `editedAction: {name, args}` where `name`
+   * comes from the original actionRequest.
+   */
+  editedArgs?: Record<string, unknown>;
 }
 
 // #81: CEO event stream types — pushed from main process to renderer via agentTask:event
@@ -1110,7 +1148,14 @@ export type { AssistantStreamEvent } from '../../electron/services/assistant/typ
 // pipeline 进度。后端 `geoflow:stageStatus` IPC 返回此类型数组。
 // ──────────────────────────────────────────────────────────────────────────
 
-/** GEOFlow 端到端 7 阶段的稳定 key（与 ProductionStage 一一对应但语义独立）。 */
+/**
+ * GEOFlow 端到端 8 阶段的稳定 key（与 ProductionStage 一一对应但语义独立）。
+ *
+ * #179/T4: 加 `'visibility'`——destination #175 全链路覆盖到可见性检测，
+ * 原 7 阶段把 publish 和 visibility 合并在 `'publish'` 里语义模糊。拆开后
+ * todos 的 step 字段可精确表达「发布完成但可见性检测未跑」等中间态。
+ * 见 docs/wayfinder/175/T1-resolution.md §1.5 + T4-resolution.md §6。
+ */
 export type GeoFlowStageKey =
   | 'brand' // ① 企业资料 / 品牌配置
   | 'facts' // ② 事实抽取与确认
@@ -1118,7 +1163,8 @@ export type GeoFlowStageKey =
   | 'source' // ④ 信源发现
   | 'article' // ⑤ 文章生成
   | 'review' // ⑥ Claim/GEO 审核
-  | 'publish'; // ⑦ 发布 / 可见性（骨架）
+  | 'publish' // ⑦ 发布
+  | 'visibility'; // ⑧ 可见性检测
 
 /** 单个阶段的聚合状态。 */
 export interface GeoFlowStageStatus {
@@ -1139,4 +1185,44 @@ export interface GeoFlowStageStatus {
   hasRunning: boolean;
   /** 人类可读的最新动作（来自 agent_tasks.last_action），可选。 */
   lastAction?: string;
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// #179/T4: Project state map (Store todos — γ-a long-term layer)
+//
+// agent (CEO) 主观意图的持久化。deepagents native `write_todos` 在 graph state
+// 里只有 `{content, status, notes}` 三字段（LLM 视图），扩展字段（step / mode /
+// artifactId / artifactType）只存 Store 层不进 graph state——避免 fork middleware。
+// 见 docs/wayfinder/175/T1-resolution.md §1.2 + ADR-0002 约束 ①。
+// ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * #179/T4: 项目级 todo——agent 主观规划的最小单元。
+ *
+ * 颗粒度到「项目阶段 × 文章级」（T1 §1.4 Y 方案）。段落级操作（「重写第 3 段」）
+ * 不进 todos——靠 `rewrite_section` 等 freehand tool 实现。
+ *
+ * 持久化：`project_todos` 表（migration 036），由 `projectStore.ts` 读写。
+ * graph state 内只放 native 三字段（content/status/notes）做 LLM 视图，扩展字段
+ * 只存 Store——`todosMirrorMiddleware` 守卫层负责双向镜像。
+ */
+export interface ProjectTodo {
+  // —— native 三字段（graph state 视图同步）——
+  /** todo 内容，中文文案（如「文章 #1 排行榜」）。 */
+  content: string;
+  /** 状态。agent 通过 `write_todos` 更新。 */
+  status: 'pending' | 'in_progress' | 'completed';
+  /** 可选备注。 */
+  notes?: string;
+  // —— 扩展字段（只存 Store，不进 graph state）——
+  /** 关联的 GEOFlow 阶段。 */
+  step?: GeoFlowStageKey;
+  /** 'skipped' = 跳过该阶段（用户说「跳过信源」时 agent 标记）。 */
+  mode?: 'workflow' | 'skipped';
+  /** 文章级 todo 关联的 artifact id（commit_article 落盘后回填）。 */
+  artifactId?: number;
+  /** 文章类型（文章级 todo 专用）。 */
+  artifactType?: ArticleType;
+  /** 最后更新时间（ISO timestamp）。Store 写入时刷新。 */
+  updatedAt: string;
 }

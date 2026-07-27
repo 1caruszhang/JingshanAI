@@ -352,7 +352,9 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   loop_count INTEGER DEFAULT 0,
   max_loop_count INTEGER DEFAULT 12,
   -- #142/T2-a: origin/parent_task_id 由 029 迁移引入，fresh-DB 路径同步加列
-  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('agent', 'ipc', 'resumed')),
+  -- #179/T4: CHECK 扩值加 'ipc-button'（按钮起的 chat 任务，T3 §2.2）。存量库
+  -- 无法 ALTER 已有列 CHECK，靠 Zod + handler 运行时守门（见 036 迁移）。
+  origin TEXT NOT NULL DEFAULT 'agent' CHECK(origin IN ('agent', 'ipc', 'resumed', 'ipc-button')),
   parent_task_id INTEGER REFERENCES agent_tasks(id) ON DELETE SET NULL,
   -- #124/T4: reaper stuck 判定 + 重试预算（033 迁移引入，fresh-DB 同步加列）
   last_heartbeat_at TEXT,

@@ -49,7 +49,7 @@ npm run dist:linux  # Linux
 npm run clean
 ```
 
-> 当前仓库没有实际的测试文件；`@playwright/test` 已安装但尚未编写用例。新增测试可用 `npx playwright test` 运行。
+> 测试框架用 `node:test`（#50 决议）。现有测试用 `npm run test:unit`（扫描 `src/**/*.test.ts` / `electron/**/*.test.ts` / `skills/**/*.test.ts`）或单文件 `node --import tsx --test <path>` 运行。`@playwright/test` 已安装但未编写 e2e 用例，未来 UI 集成测试可用 `npx playwright test`。
 
 ## 架构总览
 

@@ -591,3 +591,52 @@ describe('端到端冒烟（IPC task → agent 上下文可见）— #146/T2-e �
     assert.match(preamble, /不自动恢复/, 'preamble 含「不自动恢复」提示（铺底座意图，恢复归 T4）');
   });
 });
+
+// ── ADR-0002（#179/T4）新不变量 + Phase B/C/D 占位 ──────────────────────────────
+//
+// 原 4 个 describe 锁的是 ADR-0001 双路径收敛 pipeline 的不变量。ADR-0002 把
+// pipeline 退役为原子工具箱，新不变量改为「两入口同输入 → 最终状态一致」。
+// Phase A 阶段（本 commit）老 pipeline 仍在，原测试继续跑（绿）。
+// 新不变量在 v2 runtime 上验证，依赖 Phase B 的 mock-model + project-scoped thread
+// 测试 seam，标 it.todo 占位，Phase B/C/D 逐个填肉。
+//
+// 见 docs/adr/0002-deepagents-replatform.md + docs/wayfinder/175/T4-resolution.md §4。
+
+describe('ADR-0002 新不变量（v2 runtime）— #179/T4 Phase B/C/D 占位', () => {
+  // Scenario 1（改写）：两入口同输入 → 最终状态一致。
+  // 原 ADR-0001 断「收敛 pipeline」退役——D 模式下两入口都收敛到 CEO 调 HITL 工具写状态。
+  // Phase B：mock model → 入口 A（chat）+ 入口 B（ipc-button）同义 userGoal →
+  //          断 agent_artifacts 行字段一致 + Store.todos step 序列一致。
+  it.todo('Scenario 1（改写）：两入口同输入 → agent_artifacts + Store.todos 最终状态一致');
+
+  // Scenario 5（新增）：队列串行不变量（T3 §2.4 pending_task_queue）。
+  // Phase D：同 project 起 2 个 task → A running、B queued；A 终结后 B running。
+  it.todo('Scenario 5（新增）：同 project 并发 task → pending_task_queue 串行释放');
+
+  // Scenario 6（新增）：HITL resume 顺序匹配（T3 §1.3）。
+  // Phase B：触发含 2 个 actionRequests 的 interrupt → 用户 decisions 按顺序匹配 →
+  //          主进程适配层翻译为 langchain {type, message?, editedAction?} 后顺序正确。
+  it.todo('Scenario 6（新增）：HITL 多 actionRequests → decisions 顺序匹配');
+
+  // Scenario 4（改写）：failed origin='ipc-button' task 被 agent 扫到。
+  // 原 Scenario 4（上面已实现）断 origin='ipc' task 被 agent 扫到——pipeline 退役后
+  // 无新 origin='ipc' task，改为 origin='ipc-button'（按钮起的 chat 任务）。
+  // Phase B：验证 buildPendingTasksPreamble 对 origin='ipc-button' 同样可见。
+  it.todo('Scenario 4（改写）：failed origin=ipc-button task 被 agent 扫到（origin 值改、逻辑不变）');
+});
+
+// ── ADR-0002 保留不变量（继承自 ADR-0001）──────────────────────────────────────
+//
+// 以下不变量在 ADR-0002 下**仍然成立**，原 describe（上面 4 个）继续守护：
+//
+//   1. origin-blind 状态机：transitionArticle 对 task origin 完全无感
+//      ——上面「端到端冒烟（接管）」describe 锁定，ADR-0002 §不变量 1 继承
+//   2. task:artifact = 1:N：一个 task 多 artifact 都挂同 task_id
+//      ——上面「端到端冒烟（task:artifact = 1:N）」describe 锁定，ADR-0002 §不变量 2 继承
+//   3. agent_tasks.origin 保留给 reaper（#124）
+//      ——origin 列在 036 迁移扩值加 'ipc-button'（T3 §2.2），reaper 分流逻辑适配
+//
+// 这些不变量在 Phase A 阶段（老 pipeline 仍在）由原测试守护；Phase B 切流量后，
+// 原 4 个 describe 中的 pipeline 专属断言（如「收敛到 executeArticlePipeline」）
+// 随 pipeline 退役而退役，但 origin-blind + 1:N + origin 字段保留的不变量在 v2
+// runtime 下依然成立（由 ceoAgentV2.test.ts + Phase B 集成测试接管）。
