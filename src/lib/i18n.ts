@@ -100,6 +100,12 @@ export const i18n = {
     distributionPlazaTimelineTitle: '分发结果',
     distributionPlazaTimelineReasonLabel: '原因',
     distributionPlazaRecommendedBadge: '推荐',
+    // 分发广场·Tab + 面包屑 + 卡片新字段（新闻媒体/自媒体分类）
+    distributionPlazaTabNews: '新闻媒体',
+    distributionPlazaTabWeMedia: '自媒体',
+    distributionPlazaBreadcrumbRoot: '分发广场',
+    distributionPlazaEntranceLink: '入口',
+    distributionPlazaCaseLink: '案例',
     // 状态：超级媒介拒稿语义（rejected 用「已退回」，区别于 statSheetStatusRejected「已拒绝」）
     statusReturned: '已退回',
     // T5 / #158：分发结果时间轴视图（仪表盘已发布卡片入口）文案
@@ -685,6 +691,12 @@ export const i18n = {
     distributionPlazaTimelineTitle: 'Distribution Results',
     distributionPlazaTimelineReasonLabel: 'Reason',
     distributionPlazaRecommendedBadge: 'Recommended',
+    // Distribution Plaza · Tabs + breadcrumb + new card fields (news/we-media)
+    distributionPlazaTabNews: 'News Media',
+    distributionPlazaTabWeMedia: 'We Media',
+    distributionPlazaBreadcrumbRoot: 'Distribution Plaza',
+    distributionPlazaEntranceLink: 'Entry',
+    distributionPlazaCaseLink: 'Case',
     // Status: chaojimeijie rejection semantic (rejected -> "Returned", distinct from statSheetStatusRejected "Rejected")
     statusReturned: 'Returned',
     // T5 / #158: distribution results timeline view (dashboard published card entry) copy

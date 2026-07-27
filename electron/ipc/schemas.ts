@@ -298,6 +298,11 @@ export const PublishStatusSchema = z.number().int().positive();
  * 单 IPC 批量分发：artifactId + projectId + resources（用户在广场选中的媒体列表）。
  * resources 至少 1 条（空列表无意义，前端不应发起）；channelType 必填（目前恒为
  * 'chaojimeijie'，但保留字段为后续多渠道扩展铺底座）。
+ *
+ * kind 区分新闻媒体（默认 'news'，channel_type='chaojimeijie'）与自媒体
+ * （'we-media'，channel_type='chaojimeijie-we-media'），决定走哪个 publisher。
+ * 自媒体订单有 3 个独有必填参数：publishForm/publishType/accountRule
+ * （doc L324-326），仅 kind='we-media' 时必填，news 时忽略。
  */
 export const PublishRunSchema = z.object({
   artifactId: z.number().int().positive(),
@@ -309,6 +314,7 @@ export const PublishRunSchema = z.object({
         name: z.string().min(1),
         channelType: z.string().min(1),
         price: z.number().nonnegative().optional(),
+        kind: z.enum(['news', 'we-media']).optional(),
       }),
     )
     .min(1, '至少选择一个媒体资源'),
@@ -317,11 +323,16 @@ export const PublishRunSchema = z.object({
 /**
  * chaojimeijie:listResources 入参校验（广场「超级媒介」分区）。
  * page/size 均可选，默认 1/20，与 client.listResources 对齐。
+ * size 上限 200：广场/推荐区为「一次拉全量资源」会传 200（见
+ * DistributionPlazaView.tsx 与 handlers.ts recommendResources），上限需覆盖该用例。
+ * kind 区分新闻媒体（默认）/ 自媒体——两者走不同 API 端点（/media/resource vs
+ * /we-media/resource），字段集完全不同，handler 按 kind 分流。
  */
 export const ChaojimeijieListResourcesSchema = z
   .object({
+    kind: z.enum(['news', 'we-media']).optional(),
     page: z.number().int().positive().optional(),
-    size: z.number().int().positive().max(100).optional(),
+    size: z.number().int().positive().max(200).optional(),
   })
   .optional();
 
@@ -329,10 +340,12 @@ export const ChaojimeijieListResourcesSchema = z
  * chaojimeijie:recommendResources 入参校验（T4 / #157 审核后推荐区）。
  * artifactId/projectId 必填（用于读文章标题 + 项目行业作为硬筛上下文）；
  * limit 可选，默认 5，上限 20（避免推荐列表过长失去「精选」语义）。
+ * kind 区分新闻媒体（默认）/ 自媒体，与 listResources 一致。
  */
 export const ChaojimeijieRecommendResourcesSchema = z.object({
   artifactId: z.number().int().positive(),
   projectId: z.number().int().positive(),
+  kind: z.enum(['news', 'we-media']).optional(),
   limit: z.number().int().positive().max(20).optional(),
 });
 
@@ -340,6 +353,10 @@ export const ChaojimeijieRecommendResourcesSchema = z.object({
 export const VisibilityCheckSchema = z.object({
   publishRecordId: z.number().int().positive(),
   query: z.string().optional(),
+});
+
+export const VisibilityDiagnoseSchema = z.object({
+  checkId: z.number().int().positive(),
 });
 
 // Reflection

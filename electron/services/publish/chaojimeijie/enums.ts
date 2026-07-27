@@ -166,3 +166,264 @@ export const NEWS_SOURCE_LABEL: Record<number, string> = {
   1: '非新闻源',
   2: '百度新闻源',
 };
+
+// ── publish_speed（发稿速度，新闻媒体字段，行内说明） ──────────────────────────
+export const PUBLISH_SPEED = {
+  WITHIN_1H: 1, // 一小时内
+  WITHIN_2H: 2, // 二小时内
+  HALF_DAY: 12, // 半天
+  SAME_DAY: 24, // 当天
+  NEXT_DAY: 48, // 隔天
+  TWO_DAYS_PLUS: 49, // 2天以上
+} as const;
+
+export const PUBLISH_SPEED_LABEL: Record<number, string> = {
+  1: '一小时内',
+  2: '二小时内',
+  12: '半天',
+  24: '当天',
+  48: '隔天',
+  49: '2天以上',
+};
+
+// ── entrance_level（入口级别，新闻媒体字段，行内说明） ────────────────────────
+export const ENTRANCE_LEVEL = {
+  NONE: 1, // 没有入口
+  HOMEPAGE: 2, // 首页入口
+  CHANNEL: 3, // 频道入口
+  PARENT: 4, // 上级入口
+} as const;
+
+export const ENTRANCE_LEVEL_LABEL: Record<number, string> = {
+  1: '没有入口',
+  2: '首页入口',
+  3: '频道入口',
+  4: '上级入口',
+};
+
+// ── area（所属地区，附录:所属地区，新闻媒体/自媒体共用） ──────────────────────
+export const AREA = {
+  NATIONAL: 100, // 综合全国
+  BEIJING: 1,
+  TIANJIN: 2,
+  SHANGHAI: 3,
+  CHONGQING: 4,
+  HEBEI: 5,
+  SHANXI: 6,
+  LIAONING: 7,
+  JILIN: 8,
+  HEILONGJIANG: 9,
+  JIANGSU: 10,
+  ZHEJIANG: 11,
+  ANHUI: 12,
+  FUJIAN: 13,
+  JIANGXI: 14,
+  SHANDONG: 15,
+  HENAN: 16,
+  HUBEI: 17,
+  HUNAN: 18,
+  GUANGDONG: 19,
+  GANSU: 20,
+  SICHUAN: 21,
+  GUIZHOU: 22,
+  HAINAN: 23,
+  YUNNAN: 24,
+  QINGHAI: 25,
+  SHAANXI: 26,
+  XINJIANG: 27,
+  NINGXIA: 28,
+  INNER_MONGOLIA: 29,
+  TIBET: 30,
+  GUANGXI: 31,
+  HK_MACAO_TAIWAN: 32,
+  OVERSEAS: 33,
+} as const;
+
+export const AREA_LABEL: Record<number, string> = {
+  100: '综合全国',
+  1: '北京',
+  2: '天津',
+  3: '上海',
+  4: '重庆',
+  5: '河北',
+  6: '山西',
+  7: '辽宁',
+  8: '吉林',
+  9: '黑龙江',
+  10: '江苏',
+  11: '浙江',
+  12: '安徽',
+  13: '福建',
+  14: '江西',
+  15: '山东',
+  16: '河南',
+  17: '湖北',
+  18: '湖南',
+  19: '广东',
+  20: '甘肃',
+  21: '四川',
+  22: '贵州',
+  23: '海南',
+  24: '云南',
+  25: '青海',
+  26: '陕西',
+  27: '新疆',
+  28: '宁夏',
+  29: '内蒙古',
+  30: '西藏',
+  31: '广西',
+  32: '港澳台',
+  33: '海外',
+};
+
+// ── comprehensive_portal（综合门户，附录:综合门户，新闻媒体字段） ──────────────
+export const COMPREHENSIVE_PORTAL_LABEL: Record<number, string> = {
+  1: '新浪网',
+  2: '搜狐网',
+  3: '腾讯网',
+  4: '网易网',
+  5: '凤凰网',
+  6: '中华网',
+  7: '人民网',
+  8: '央视网',
+  9: '千龙网',
+  10: '新华网',
+  11: '中国网',
+  12: '慧聪网',
+  13: '大众网',
+  14: '东方网',
+  15: '中国日报网',
+  16: '中国经济网',
+  17: '中国新闻网',
+  18: '中国广播网',
+  19: '和讯网',
+  20: '北青网',
+  21: '光明网',
+  22: '环球网',
+  23: '国际在线',
+  24: '中国青年网',
+  25: '人民日报客户端',
+  27: '官方百家号',
+  29: '垂直媒体',
+  30: '其他门户',
+  31: '海外媒体',
+};
+
+// ── 自媒体（we-media）枚举 ────────────────────────────────────────────────────
+
+// ── platform（所属平台，附录:所属平台，自媒体独有） ──────────────────────────
+export const PLATFORM_LABEL: Record<number, string> = {
+  1: '腾讯号',
+  2: '哔哩哔哩',
+  3: '网易号',
+  4: '搜狐网',
+  5: '百家号',
+  6: '今日头条',
+  7: '微博',
+  8: '一点资讯',
+  9: '新浪号',
+  10: '小红书',
+  11: '知乎号',
+  12: 'zaker',
+  13: '豆瓣',
+  14: 'UC头条',
+  15: '东方头条',
+  16: '东方财富号',
+  17: '车家号',
+  18: '中金在线号',
+  19: '雪球号',
+  20: '凤凰号',
+  21: '微信公众号',
+  23: '简书',
+  24: '懂车帝',
+  22: '其他',
+};
+
+// ── industry_category（行业分类，附录:行业分类，自媒体独有） ───────────────────
+export const INDUSTRY_CATEGORY_LABEL: Record<number, string> = {
+  1: '文化',
+  2: '历史',
+  3: '三农',
+  4: '财经',
+  5: '科技',
+  6: '体育',
+  7: '汽车',
+  8: '娱乐',
+  9: '时尚',
+  10: '健康',
+  11: '教育',
+  12: '母婴',
+  13: '美食',
+  14: '旅游',
+  15: '公益',
+  16: '游戏',
+  17: '动漫',
+  18: '社会',
+  19: '房产',
+  20: '职场',
+  21: '情感',
+  22: '搞笑',
+  23: '新闻',
+  24: '家居',
+  25: '生活',
+  100: '其他',
+};
+
+// ── fans_number / read_number / like_number（参考粉丝/阅读/点赞档位，行内说明） ─
+export const FANS_NUMBER_LABEL: Record<number, string> = {
+  1: '0-1000',
+  2: '1001-5000',
+  3: '5001-1万',
+  4: '1万-5万',
+  5: '5万-10万',
+  6: '10万-100万',
+  7: '100万-500万',
+  8: '500万-1000万',
+  9: '1000万以上',
+};
+
+export const READ_NUMBER_LABEL: Record<number, string> = {
+  1: '0-1000',
+  2: '1001-5000',
+  3: '5001-1万',
+  4: '1万-5万',
+  5: '5万-10万',
+  6: '10万以上',
+};
+
+export const LIKE_NUMBER_LABEL: Record<number, string> = {
+  1: '0-1000',
+  2: '1001-5000',
+  3: '5001-1万',
+  4: '1万-5万',
+  5: '5万-10万',
+  6: '10万以上',
+};
+
+// ── publish_daily（每日可发篇数，自媒体字段，行内说明） ────────────────────────
+export const PUBLISH_DAILY_LABEL: Record<number, string> = {
+  1: '1篇',
+  2: '2篇',
+  3: '3篇',
+  5: '5篇',
+  10: '10篇',
+  255: '不限量',
+};
+
+// ── 自媒体订单参数枚举（创建订单入参，doc L324-326） ──────────────────────────
+
+export const PUBLISH_FORM_LABEL: Record<number, string> = {
+  1: '图文发布',
+  2: '优先图文，未通过则截图发布',
+};
+
+export const PUBLISH_TYPE_LABEL: Record<number, string> = {
+  1: '图文',
+  2: '视频',
+  3: '动态',
+};
+
+export const ACCOUNT_RULE_LABEL: Record<number, string> = {
+  2: '只允许更换同类型账号发布',
+  3: '不允许换号发布',
+};

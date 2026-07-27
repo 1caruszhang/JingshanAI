@@ -522,7 +522,10 @@ export interface ChannelStat {
 
 // 超级媒介可选媒体资源（广场「超级媒介」分区下半区数据源）
 // 字段从后端 MediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
+// kind 区分新闻媒体（默认）/ 自媒体——两类字段集不同，用判别联合分发渲染。
+// 与 electron/ipc/channels.ts 的 ChaojimeijieListResourceItem 字段保持同步。
 export interface ChaojimeijieResource {
+  kind?: 'news';
   id: number;
   name: string;
   price: number;
@@ -531,7 +534,50 @@ export interface ChaojimeijieResource {
   newsSource: number | null;
   recordSituation: number | null;
   status: number;
+  // 新增展示列（API 已返回，原 handler 裁掉）
+  entranceLink: string | null;
+  caseLink: string | null;
+  publishSpeed: number | null;
+  area: number | null;
+  entranceLevel: number | null;
+  comprehensivePortal: number | null;
+  pcWeight: number | null;
+  mobileWeight: number | null;
+  publishedAvg: number | null;
+  canWeekend: boolean | null;
+  remark: string | null;
 }
+
+/** 自媒体资源（/we-media/resource 裁剪后字段）。 */
+export interface ChaojimeijieWeMediaResource {
+  kind: 'we-media';
+  id: number;
+  name: string;
+  price: number;
+  platform: number | null;
+  area: number | null;
+  industryCategory: number | null;
+  fansNumber: number | null;
+  readNumber: number | null;
+  likeNumber: number | null;
+  publishDaily: number | null;
+  isAuthenticated: boolean | null;
+  isOfficial: boolean | null;
+  canVideo: boolean | null;
+  canTrend: boolean | null;
+  videoPrice: number | null;
+  trendPrice: number | null;
+  publishedRate: number | null;
+  publishedAvg: number | null;
+  canWeekend: boolean | null;
+  status: number;
+  entranceLink: string | null;
+  caseLink: string | null;
+  remark: string | null;
+}
+
+/** 超级媒介资源联合类型（新闻媒体 / 自媒体，按 kind 判别）。 */
+export type ChaojimeijieAnyResource = ChaojimeijieResource | ChaojimeijieWeMediaResource;
 
 // 可见性检测
 export interface VisibilityCheck {
@@ -567,6 +613,48 @@ export interface VisibilityCheck {
   confidence?: number | null;
   rank: number | null;
   checked_at: string;
+}
+
+/**
+ * 可见性维度诊断结果（单次 visibility_check 的二次解读）。
+ *
+ * 由 visibilityDiagnosisService 实时调 LLM 产出，不持久化——每次报告时现算。
+ * 4 维加权得到 overallScore；perKeyword 给出每个品牌词的命中细节。
+ */
+export type VisibilityKeywordPosition = 'first_100' | 'first_300' | 'full' | 'none';
+export type VisibilitySentiment = 'positive' | 'neutral' | 'negative';
+
+export interface VisibilityKeywordDiagnosis {
+  keyword: string;
+  /** 是否在 answerText 中出现。 */
+  hit: boolean;
+  /** 首次出现位置档位：前 100 字 / 前 300 字 / 全文其他 / 未命中。 */
+  position: VisibilityKeywordPosition;
+  /** 出现处的上下文情感（LLM 判断）。 */
+  contextSentiment: VisibilitySentiment;
+  /** 品牌词出现处的上下文片段（≤ 80 字），便于报告展示。 */
+  snippet: string;
+}
+
+export interface VisibilityDiagnosis {
+  /** 关联的 visibility_checks.id。 */
+  visibilityCheckId: number;
+  /** 4 维加权综合分（0-100）。 */
+  overallScore: number;
+  /** 维度 1：品牌词命中率（0-100）。 */
+  mentionCoverage: number;
+  /** 维度 2：品牌词前置度（0-100）。 */
+  positionScore: number;
+  /** 维度 3：上下文情感倾向（0-100）。 */
+  sentimentScore: number;
+  /** 维度 4：引用质量（0-100）。 */
+  citationScore: number;
+  /** 每个品牌词的命中细节。 */
+  perKeyword: VisibilityKeywordDiagnosis[];
+  /** 可执行改进建议。 */
+  suggestions: string[];
+  /** 风险提示（如品牌词长期未出现、上下文负面、未被引用等）。 */
+  riskWarnings: string[];
 }
 
 // 模型调用日志

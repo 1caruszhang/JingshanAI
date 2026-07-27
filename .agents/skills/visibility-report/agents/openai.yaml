@@ -1,0 +1,5 @@
+interface:
+  display_name: "Visibility Report"
+  short_description: "Generate an AI search visibility diagnostic HTML report"
+policy:
+  allow_implicit_invocation: false

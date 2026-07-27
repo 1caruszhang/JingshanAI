@@ -69,6 +69,7 @@ import {
   ToolApprovalRespondSchema,
   VectorSearchSchema,
   VisibilityCheckSchema,
+  VisibilityDiagnoseSchema,
 } from './schemas.ts';
 import {indexEntry} from '../services/indexingService.ts';
 import {embedText} from '../services/embedding.ts';
@@ -120,6 +121,7 @@ import {transitionPublish, executePublish, planPublish, runPublishBatch} from '.
 import {createChaojimeijieClient} from '../services/publish/chaojimeijie/client.ts';
 import {rankResources} from '../services/publish/chaojimeijie/resourceSelector.ts';
 import {createPendingCheck, executeCheck} from '../services/visibilityChecker.ts';
+import {diagnoseVisibility} from '../services/visibility/visibilityDiagnosisService.ts';
 import {startRun, cancelRun, resolveToolApproval} from '../services/assistant/assistantRuntime.ts';
 import {getUserSettings, updateUserSettings} from '../services/settingsService.ts';
 import {getBrandConfig, updateBrandConfig} from '../services/brandConfigService.ts';
@@ -776,10 +778,12 @@ export function registerIpcHandlers() {
       {
         artifactId: validated.artifactId,
         projectId: validated.projectId,
+        // 按 kind 重写 channel_type：news（默认）→ 'chaojimeijie'；
+        // we-media → 'chaojimeijie-we-media'。publisherRegistry 据此懒注册对应 publisher。
         resources: validated.resources.map((r) => ({
           resourceId: r.resourceId,
           name: r.name,
-          channelType: r.channelType,
+          channelType: r.kind === 'we-media' ? 'chaojimeijie-we-media' : r.channelType,
           price: r.price,
         })),
       },
@@ -789,10 +793,49 @@ export function registerIpcHandlers() {
 
   // 超级媒介：列出可选媒体资源（广场「超级媒介」分区下半区数据源）。
   // 凭据缺失/网络失败时兜底返回空结果，不抛错给前端——前端据空态文案提示。
+  // 按 kind 分流：'news'（默认）调 /media/resource；'we-media' 调 /we-media/resource。
+  // 两类字段集不同，各自 map 成 ChaojimeijieListResourceItem 联合类型（带 kind 判别）。
   createHandler('chaojimeijie:listResources', async (opts) => {
     const validated = ChaojimeijieListResourcesSchema.parse(opts ?? {});
+    const kind = validated?.kind ?? 'news';
     try {
       const client = createChaojimeijieClient();
+      if (kind === 'we-media') {
+        const data = await client.listWeMediaResources({
+          page: validated?.page,
+          size: validated?.size,
+        });
+        return {
+          total: data.total,
+          items: data.items.map((r) => ({
+            kind: 'we-media' as const,
+            id: r.id,
+            name: r.name,
+            price: r.price,
+            platform: r.platform ?? null,
+            area: r.area ?? null,
+            industryCategory: r.industryCategory ?? null,
+            fansNumber: r.fansNumber ?? null,
+            readNumber: r.readNumber ?? null,
+            likeNumber: r.likeNumber ?? null,
+            publishDaily: r.publishDaily ?? null,
+            isAuthenticated: r.isAuthenticated ?? null,
+            isOfficial: r.isOfficial ?? null,
+            canVideo: r.canVideo ?? null,
+            canTrend: r.canTrend ?? null,
+            videoPrice: r.videoPrice ?? null,
+            trendPrice: r.trendPrice ?? null,
+            publishedRate: r.publishedRate ?? null,
+            publishedAvg: r.publishedAvg ?? null,
+            canWeekend: r.canWeekend ?? null,
+            status: r.status,
+            entranceLink: r.entranceLink ?? null,
+            caseLink: r.caseLink ?? null,
+            remark: r.remark ?? null,
+          })),
+        };
+      }
+      // news（默认）
       const data = await client.listResources({
         page: validated?.page,
         size: validated?.size,
@@ -800,6 +843,7 @@ export function registerIpcHandlers() {
       return {
         total: data.total,
         items: data.items.map((r) => ({
+          kind: 'news' as const,
           id: r.id,
           name: r.name,
           price: r.price,
@@ -808,11 +852,32 @@ export function registerIpcHandlers() {
           newsSource: r.newsSource ?? null,
           recordSituation: r.recordSituation ?? null,
           status: r.status,
+          entranceLink: r.entranceLink ?? null,
+          caseLink: r.caseLink ?? null,
+          publishSpeed: r.publishSpeed ?? null,
+          area: r.area ?? null,
+          entranceLevel: r.entranceLevel ?? null,
+          comprehensivePortal: r.comprehensivePortal ?? null,
+          pcWeight: r.pcWeight ?? null,
+          mobileWeight: r.mobileWeight ?? null,
+          publishedAvg: r.publishedAvg ?? null,
+          canWeekend: r.canWeekend ?? null,
+          remark: r.remark ?? null,
         })),
       };
-    } catch {
+    } catch (err) {
       // 配置缺失（CHAOJIMEIJIE_APPID/SECRET 未设）或远程 API 异常：返回空，
       // 让前端展示 agentPlazaChannelsUnavailable 空态，不阻塞广场渲染。
+      // 把真实原因打到终端，便于排查（前端只看到 total=0，区分不出是哪一种）。
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      console.error(`[chaojimeijie:listResources kind=${kind}] 返回空列表：`, msg);
+      if (msg.includes('CHAOJIMEIJIE_APPID') || msg.includes('CHAOJIMEIJIE_SECRET')) {
+        console.error(
+          '  → 当前 process.env.CHAOJIMEIJIE_APPID 是否存在：',
+          Boolean(process.env.CHAOJIMEIJIE_APPID),
+          '（若为 false 说明 .env 没被加载进 main 进程）',
+        );
+      }
       return {total: 0, items: []};
     }
   });
@@ -824,6 +889,10 @@ export function registerIpcHandlers() {
   // 凭据缺失/不可用/无候选时兜底返回空数组，前端隐藏推荐区即可。
   createHandler('chaojimeijie:recommendResources', async (params) => {
     const validated = ChaojimeijieRecommendResourcesSchema.parse(params);
+    const kind = validated.kind ?? 'news';
+    // 自媒体推荐：硬筛维度不同（platform/area/industry/fansNumber），
+    // 需独立的 selectWeMediaResource 实现；本轮暂不推荐，返回空让前端隐藏推荐区。
+    if (kind === 'we-media') return [];
     try {
       const client = createChaojimeijieClient();
       // 读文章标题（硬筛 ctx.title；软约束，不影响 status/收录/价格 硬规则）
@@ -886,6 +955,14 @@ export function registerIpcHandlers() {
     return db
       .prepare('SELECT * FROM visibility_checks WHERE id = ?')
       .get(checkId) as VisibilityCheck;
+  });
+
+  // 可见性维度诊断：对一条已完成的 visibility_check 做 4 维 LLM 评分。
+  // 读 answer_text + brandConfig.coreKeywords → chat('visibility_check') → 结构化评分。
+  // 不写库（诊断是临时解读，每次现算）。报告 skill 通过本 IPC 拿诊断渲染 HTML。
+  createHandler('visibility:diagnose', async (params) => {
+    const validated = VisibilityDiagnoseSchema.parse(params);
+    return diagnoseVisibility(validated.checkId);
   });
 
   // 反思假设

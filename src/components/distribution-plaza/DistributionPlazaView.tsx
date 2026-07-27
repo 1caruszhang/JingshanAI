@@ -29,10 +29,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {PenLine, ClipboardCheck, Send, Loader2, FolderOpen} from 'lucide-react';
+import {Tabs, TabsList, TabsTrigger} from '@/components/ui/tabs';
+import {PenLine, ClipboardCheck, Send, Loader2, FolderOpen, ChevronRight} from 'lucide-react';
 import {chaojimeijieApi, articleApi, publishApi} from '@/lib/electron-api';
 import type {
-  ChaojimeijieResource,
+  ChaojimeijieAnyResource,
   AgentArtifact,
   ArticleArtifactMeta,
   PublishRecord,
@@ -55,9 +56,13 @@ export default function DistributionPlazaView() {
   const {currentProject} = useAppState();
 
   // ── 资源数据 ────────────────────────────────────────────────────────────
+  /** 当前 Tab（新闻媒体 / 自媒体）。切换时重新拉对应资源 + 清空选择。 */
+  const [kind, setKind] = useState<'news' | 'we-media'>('news');
   const [loadingResources, setLoadingResources] = useState(true);
-  const [resources, setResources] = useState<ChaojimeijieResource[]>([]);
+  const [resources, setResources] = useState<ChaojimeijieAnyResource[]>([]);
   const [unavailable, setUnavailable] = useState(false);
+  /** 当前展开的分组标签（面包屑用，由 ResourcePicker 上报）。 */
+  const [activeGroupLabels, setActiveGroupLabels] = useState<string[]>([]);
 
   // ── 文章数据 ────────────────────────────────────────────────────────────
   const [articles, setArticles] = useState<ArticleOption[]>([]);
@@ -75,13 +80,14 @@ export default function DistributionPlazaView() {
   // 轮询 timer 句柄（对齐 use-geoflow-status.ts 的 pollingRef 模式）
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ── 拉取资源（对齐 T2 实现） ───────────────────────────────────────────
+  // ── 拉取资源（按 kind 切换端点） ────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoadingResources(true);
+      setActiveGroupLabels([]);
       try {
-        const data = await chaojimeijieApi.listResources({page: 1, size: 200});
+        const data = await chaojimeijieApi.listResources({kind, page: 1, size: 200});
         if (cancelled) return;
         setResources(data.items);
         // total=0 视为「未配置/不可用」（对齐 T2 判定）
@@ -97,7 +103,7 @@ export default function DistributionPlazaView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [kind]);
 
   // ── 拉取已审核通过的文章 ────────────────────────────────────────────────
   useEffect(() => {
@@ -179,9 +185,11 @@ export default function DistributionPlazaView() {
         resources: selectedResources.map((r) => ({
           resourceId: r.id,
           name: r.name,
-          // channelType 是超级媒介的数字 code，IPC 期望 string（落库 channel_type 列）
-          channelType: String(r.channelType ?? ''),
+          // channelType 传数字 code 的 string 形式；handler 按 kind 重写为
+          // 'chaojimeijie'（news）或 'chaojimeijie-we-media'（we-media）落库。
+          channelType: String(r.kind === 'we-media' ? r.platform ?? '' : r.channelType ?? ''),
           price: r.price,
+          kind: r.kind ?? 'news',
         })),
       });
       // 把 results map 成 timeline 节点。channelName 靠"分发时选中资源顺序 →
@@ -310,6 +318,42 @@ export default function DistributionPlazaView() {
         </div>
       </div>
 
+      {/* Tab 切换大类 + 面包屑显示当前路径 */}
+      <div className="space-y-2">
+        <Tabs value={kind} onValueChange={(v) => {
+          setKind(v as 'news' | 'we-media');
+          // 切 Tab 清空选择：跨类资源不能混选分发（channel_type 不同）
+          setSelectedIds(new Set());
+        }}>
+          <TabsList>
+            <TabsTrigger value="news">
+              {t.distributionPlazaTabNews ?? '新闻媒体'}
+            </TabsTrigger>
+            <TabsTrigger value="we-media">
+              {t.distributionPlazaTabWeMedia ?? '自媒体'}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {/* 面包屑：分发广场 › {当前 Tab} › {展开的分组} */}
+        <div className={cn('flex items-center gap-1 text-xs flex-wrap', cls('text-gray-500', 'text-zinc-400'))}>
+          <span>{t.distributionPlazaBreadcrumbRoot ?? '分发广场'}</span>
+          <ChevronRight className="w-3 h-3" />
+          <span className={cls('text-gray-700', 'text-zinc-200')}>
+            {kind === 'news'
+              ? (t.distributionPlazaTabNews ?? '新闻媒体')
+              : (t.distributionPlazaTabWeMedia ?? '自媒体')}
+          </span>
+          {activeGroupLabels.length > 0 && (
+            <>
+              <ChevronRight className="w-3 h-3" />
+              <span className={cls('text-gray-700', 'text-zinc-200')}>
+                {activeGroupLabels.join('、')}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
       {/* 选文章区（需 currentProject；无项目时提示） */}
       {currentProject ? (
         <section
@@ -382,6 +426,7 @@ export default function DistributionPlazaView() {
         unavailable={unavailable}
         selectedIds={selectedIds}
         onToggleSelect={toggleSelect}
+        onActiveGroupsChange={setActiveGroupLabels}
       />
 
       {/* 动作条：分发按钮 + 错误提示（仅当有项目时显示） */}

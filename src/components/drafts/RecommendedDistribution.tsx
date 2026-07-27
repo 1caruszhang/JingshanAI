@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/collapsible';
 import {Send, Loader2, Megaphone, ChevronDown} from 'lucide-react';
 import {chaojimeijieApi, publishApi} from '@/lib/electron-api';
-import type {ChaojimeijieResource, PublishRecord} from '@/types/domain';
+import type {ChaojimeijieAnyResource, PublishRecord} from '@/types/domain';
 import ResourcePicker from '@/components/distribution-plaza/ResourcePicker';
 import DistributionTimeline, {type TimelineNode} from '@/components/distribution-plaza/DistributionTimeline';
 
@@ -54,7 +54,7 @@ export default function RecommendedDistribution({
 
   // ── 资源数据 ────────────────────────────────────────────────────────────
   const [loading, setLoading] = useState(true);
-  const [resources, setResources] = useState<ChaojimeijieResource[]>([]);
+  const [resources, setResources] = useState<ChaojimeijieAnyResource[]>([]);
   const [recommendedIds, setRecommendedIds] = useState<Set<number>>(new Set());
   const [unavailable, setUnavailable] = useState(false);
 
@@ -135,9 +135,11 @@ export default function RecommendedDistribution({
         resources: selectedResources.map((r) => ({
           resourceId: r.id,
           name: r.name,
-          // channelType 是超级媒介数字 code，IPC 期望 string（落 channel_type 列）
-          channelType: String(r.channelType ?? ''),
+          // channelType 传数字 code 的 string 形式；handler 按 kind 重写为
+          // 'chaojimeijie'（news）或 'chaojimeijie-we-media'（we-media）落库。
+          channelType: String(r.kind === 'we-media' ? r.platform ?? '' : r.channelType ?? ''),
           price: r.price,
+          kind: r.kind ?? 'news',
         })),
       });
       // results 顺序与 input.resources 对齐（runPublishBatch 按入参顺序逐条建 record）

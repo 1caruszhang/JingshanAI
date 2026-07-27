@@ -19,7 +19,20 @@ import assert from 'node:assert/strict';
 import {
   scanPublishingChaojimeijieRecords,
   runChaojimeijiePollPass,
+  type PollPassOptions,
 } from '../chaojimeijiePoller.ts';
+import type {OrderResult} from '../client.ts';
+
+/**
+ * 构造 mock client：news 路径 queryOrders 由调用方提供；
+ * we-media 路径默认返回空（测试场景都是 news channel_type）。
+ */
+function makeClient(queryOrders: (sn: string[]) => Promise<OrderResult[]>): PollPassOptions['client'] {
+  return {
+    queryOrders,
+    queryWeMediaOrders: async () => [],
+  };
+}
 
 // ── mock db ──────────────────────────────────────────────────────────────────
 
@@ -27,6 +40,8 @@ interface MockRow {
   id: number;
   order_sn: string;
   status: string;
+  /** channel_type，默认 'chaojimeijie'（news）。scan SQL 用 IN 过滤需命中。 */
+  channel_type?: string;
 }
 
 function makeDb(rows: MockRow[], state: Record<number, {status: string; published_url?: string | null; external_id?: string | null; actual_price?: number | null}>) {
@@ -40,7 +55,7 @@ function makeDb(rows: MockRow[], state: Record<number, {status: string; publishe
           }
           return undefined;
         },
-        all: () => rows,
+        all: () => rows.map((r) => ({...r, channel_type: r.channel_type ?? 'chaojimeijie'})),
         run: (...args: unknown[]) => {
           if (/UPDATE publish_records/.test(sql)) {
             const setClause = sql.split('WHERE')[0];
@@ -99,17 +114,15 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const rows: MockRow[] = [{id: 1, order_sn: 'sn-1', status: 'publishing'}];
     const state: Record<number, {status: string; published_url?: string | null; external_id?: string | null; actual_price?: number | null}> = {1: {status: 'publishing'}};
     const db = makeDb(rows, state);
-    const client = {
-      queryOrders: async (sn: string[]) => {
-        assert.deepEqual(sn, ['sn-1']);
-        return [{
-          sn: 'sn-1',
-          status: 4,
-          url: 'https://published.example.com/article-1',
-          publishedAt: '2026-07-27T10:00:00+08:00',
-        }];
-      },
-    };
+    const client = makeClient(async (sn: string[]) => {
+      assert.deepEqual(sn, ['sn-1']);
+      return [{
+        sn: 'sn-1',
+        status: 4,
+        url: 'https://published.example.com/article-1',
+        publishedAt: '2026-07-27T10:00:00+08:00',
+      }];
+    });
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.processed, 1);
@@ -122,14 +135,12 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const rows: MockRow[] = [{id: 1, order_sn: 'sn-1', status: 'publishing'}];
     const state = {1: {status: 'publishing'}};
     const db = makeDb(rows, state);
-    const client = {
-      queryOrders: async () => [{
-        sn: 'sn-1',
-        status: 2,
-        url: null,
-        feedback: {reason: '内容不符合要求'},
-      }],
-    };
+    const client = makeClient(async () => [{
+      sn: 'sn-1',
+      status: 2,
+      url: null,
+      feedback: {reason: '内容不符合要求'},
+    }]);
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.failed, 1);
@@ -140,9 +151,7 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const rows: MockRow[] = [{id: 1, order_sn: 'sn-1', status: 'publishing'}];
     const state = {1: {status: 'publishing'}};
     const db = makeDb(rows, state);
-    const client = {
-      queryOrders: async () => [{sn: 'sn-1', status: 3, url: null}],
-    };
+    const client = makeClient(async () => [{sn: 'sn-1', status: 3, url: null}]);
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.processed, 1);
@@ -160,17 +169,15 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const state = {1: {status: 'publishing'}, 2: {status: 'publishing'}, 3: {status: 'publishing'}};
     const db = makeDb(rows, state);
     let queryCallCount = 0;
-    const client = {
-      queryOrders: async (sn: string[]) => {
-        queryCallCount++;
-        // sn-1 已发布，sn-2 拒稿，sn-3 仍在发布中
-        return sn.map((s) => {
-          if (s === 'sn-1') return {sn: s, status: 4, url: 'https://x/1'};
-          if (s === 'sn-2') return {sn: s, status: 2, url: null, feedback: {reason: '拒'}};
-          return {sn: s, status: 3, url: null};
-        });
-      },
-    };
+    const client = makeClient(async (sn: string[]) => {
+      queryCallCount++;
+      // sn-1 已发布，sn-2 拒稿，sn-3 仍在发布中
+      return sn.map((s) => {
+        if (s === 'sn-1') return {sn: s, status: 4, url: 'https://x/1'};
+        if (s === 'sn-2') return {sn: s, status: 2, url: null, feedback: {reason: '拒'}};
+        return {sn: s, status: 3, url: null};
+      });
+    });
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.processed, 3);
@@ -186,9 +193,7 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const rows: MockRow[] = [{id: 1, order_sn: 'sn-1', status: 'publishing'}];
     const state = {1: {status: 'publishing'}};
     const db = makeDb(rows, state);
-    const client = {
-      queryOrders: async () => { throw new Error('network'); },
-    };
+    const client = makeClient(async () => { throw new Error('network'); });
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.processed, 0);
@@ -201,9 +206,7 @@ describe('runChaojimeijiePollPass — 一轮轮询', () => {
     const state = {1: {status: 'publishing'}};
     const db = makeDb(rows, state);
     let called = false;
-    const client = {
-      queryOrders: async () => { called = true; return []; },
-    };
+    const client = makeClient(async () => { called = true; return []; });
 
     const result = await runChaojimeijiePollPass({db, client});
     assert.equal(result.processed, 0);

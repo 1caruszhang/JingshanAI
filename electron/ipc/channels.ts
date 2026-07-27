@@ -27,6 +27,7 @@ import type {
   ToolApproval,
   UserSettings,
   VisibilityCheck,
+  VisibilityDiagnosis,
 } from '@/types/domain';
 
 import type {FactExtractionResult} from '../services/facts/factTypes.ts';
@@ -105,12 +106,16 @@ interface PublishExecuteInput {
 interface PublishRunInput {
   artifactId: number;
   projectId: number;
-  /** 用户在 UI 选中的媒体列表（resources 来自 chaojimeijieApi.listResources）。 */
+  /** 用户在 UI 选中的媒体列表（resources 来自 chaojimeijieApi.listResources）。
+   *  kind 决定走哪个 publisher：'news'（默认）→ channel_type='chaojimeijie'；
+   *  'we-media' → channel_type='chaojimeijie-we-media'。自媒体订单参数
+   *  （publishForm/publishType/accountRule）由 publisher 内部用默认值，不开放给前端。 */
   resources: Array<{
     resourceId: number;
     name: string;
     channelType: string;
     price?: number;
+    kind?: 'news' | 'we-media';
   }>;
 }
 
@@ -126,6 +131,68 @@ interface PublishRunResult {
     status: PublishStatus;
     reason?: string;
   }>;
+}
+
+/**
+ * chaojimeijie:listResources 返回的 items 元素类型（handler 裁剪后的展示列）。
+ *
+ * 两类资源走不同 API 端点，字段集不同，但 id/name/price/status 等基础列共享。
+ * 用 kind 字段做判别联合（discriminated union），前端 switch kind 决定渲染哪组字段。
+ * 内部细节隔离（order_sn/resource_id/preview_url）永不透传。
+ */
+export type ChaojimeijieListResourceItem =
+  | (ChaojimeijieNewsResourceFields & {kind?: 'news'})
+  | (ChaojimeijieWeMediaResourceFields & {kind: 'we-media'});
+
+/** 新闻媒体展示列（MediaResource 裁剪，对应 /media/resource）。 */
+export interface ChaojimeijieNewsResourceFields {
+  id: number;
+  name: string;
+  price: number;
+  channelType: number | null;
+  publishedRate: number | null;
+  newsSource: number | null;
+  recordSituation: number | null;
+  status: number;
+  // 新增展示列（API 已返回，原 handler 裁掉）
+  entranceLink: string | null;
+  caseLink: string | null;
+  publishSpeed: number | null;
+  area: number | null;
+  entranceLevel: number | null;
+  comprehensivePortal: number | null;
+  pcWeight: number | null;
+  mobileWeight: number | null;
+  publishedAvg: number | null;
+  canWeekend: boolean | null;
+  remark: string | null;
+}
+
+/** 自媒体展示列（WeMediaResource 裁剪，对应 /we-media/resource）。 */
+export interface ChaojimeijieWeMediaResourceFields {
+  id: number;
+  name: string;
+  price: number;
+  platform: number | null;
+  area: number | null;
+  industryCategory: number | null;
+  fansNumber: number | null;
+  readNumber: number | null;
+  likeNumber: number | null;
+  publishDaily: number | null;
+  isAuthenticated: boolean | null;
+  isOfficial: boolean | null;
+  canVideo: boolean | null;
+  canTrend: boolean | null;
+  videoPrice: number | null;
+  trendPrice: number | null;
+  publishedRate: number | null;
+  publishedAvg: number | null;
+  canWeekend: boolean | null;
+  status: number;
+  entranceLink: string | null;
+  caseLink: string | null;
+  remark: string | null;
 }
 
 export interface IpcChannels {
@@ -268,20 +335,17 @@ export interface IpcChannels {
   'publish:run': (params: PublishRunInput) => Promise<PublishRunResult>;
 
   // 超级媒介：列出可选媒体资源（广场「超级媒介」分区下半区数据源）
-  // 字段从后端 MediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
+  // 字段从后端 MediaResource/WeMediaResource 裁剪 + camelCase 映射，只暴露展示必需列。
   // 凭据缺失或 API 失败时 handler 兜底返回 {total: 0, items: []}，不抛错。
-  'chaojimeijie:listResources': (opts?: {page?: number; size?: number}) => {
+  // kind 区分新闻媒体（默认）/ 自媒体；两类字段集不同，items 返回联合类型，
+  // 前端按 kind 字段区分渲染（news 走 channelType，we-media 走 platform）。
+  'chaojimeijie:listResources': (opts?: {
+    kind?: 'news' | 'we-media';
+    page?: number;
+    size?: number;
+  }) => {
     total: number;
-    items: Array<{
-      id: number;
-      name: string;
-      price: number;
-      channelType: number | null;
-      publishedRate: number | null;
-      newsSource: number | null;
-      recordSituation: number | null;
-      status: number;
-    }>;
+    items: Array<ChaojimeijieListResourceItem>;
   };
 
   // 超级媒介：推荐资源（T4 / #157 审核后推荐区数据源）
@@ -294,11 +358,13 @@ export interface IpcChannels {
   'chaojimeijie:recommendResources': (params: {
     artifactId: number;
     projectId: number;
+    kind?: 'news' | 'we-media';
     limit?: number;
   }) => number[];
 
   // 可见性
   'visibility:check': (params: {publishRecordId: number; query?: string}) => VisibilityCheck;
+  'visibility:diagnose': (params: {checkId: number}) => VisibilityDiagnosis;
 
   // 反思假设
   'reflection:list': (filters?: {status?: string; scope?: string}) => ReflectionHypothesis[];

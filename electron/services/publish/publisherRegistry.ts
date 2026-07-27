@@ -17,6 +17,7 @@ import type {IPublisher} from './chaojimeijie/chaojimeijiePublisher.ts';
 /** channel_type 标识常量。 */
 export const CHANNEL_TYPE = {
   CHAOJIMEIJIE: 'chaojimeijie',
+  CHAOJIMEIJIE_WE_MEDIA: 'chaojimeijie-we-media',
 } as const;
 
 /** 注册表（module-local Map）。 */
@@ -25,12 +26,18 @@ const registry = new Map<string, IPublisher>();
 /** 已懒注册的 channel_type 集合（避免重复构造）。 */
 const lazilyRegistered = new Set<string>();
 
-/** 懒注册内置 publisher（目前仅 chaojimeijie）。 */
+/** 懒注册内置 publisher（chaojimeijie 新闻媒体 + chaojimeijie-we-media 自媒体）。 */
 async function lazyRegister(channelType: string): Promise<void> {
   if (lazilyRegistered.has(channelType) || registry.has(channelType)) return;
   if (channelType === CHANNEL_TYPE.CHAOJIMEIJIE) {
     const {createChaojimeijiePublisher} = await import('./chaojimeijie/chaojimeijiePublisher.ts');
     registry.set(channelType, createChaojimeijiePublisher());
+    lazilyRegistered.add(channelType);
+  } else if (channelType === CHANNEL_TYPE.CHAOJIMEIJIE_WE_MEDIA) {
+    const {createChaojimeijieWeMediaPublisher} = await import(
+ './chaojimeijie/chaojimeijieWeMediaPublisher.ts'
+    );
+    registry.set(channelType, createChaojimeijieWeMediaPublisher());
     lazilyRegistered.add(channelType);
   }
 }

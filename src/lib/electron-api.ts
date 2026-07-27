@@ -200,6 +200,8 @@ export const chaojimeijieApi = {
 export const visibilityApi = {
   check: (params: Parameters<IpcChannels['visibility:check']>[0]) =>
     api.invoke('visibility:check', params),
+  diagnose: (params: Parameters<IpcChannels['visibility:diagnose']>[0]) =>
+    api.invoke('visibility:diagnose', params),
 };
 
 export const reflectionApi = {

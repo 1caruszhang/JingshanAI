@@ -1,12 +1,30 @@
-import 'dotenv/config';
 import {app, BrowserWindow, Menu} from 'electron';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
+import {config as loadDotenv} from 'dotenv';
 import {setApp} from './utils/paths.ts';
 import {registerIpcHandlers, setMainWindow, scanPendingInterrupts} from './ipc/handlers.ts';
 import {loadAllSkills} from './services/agent/skillRegistry.ts';
 import {getDb} from './db/connection.ts';
 import {startReaperScheduler} from './services/agent/reaperScheduler.ts';
 import {startChaojimeijiePollerScheduler} from './services/publish/chaojimeijie/chaojimeijiePoller.ts';
+
+// dotenv 默认从 process.cwd() 找 .env，dev 模式下 Electron 的 CWD 不一定是项目根，
+// 找不到就静默跳过 → CHAOJIMEIJIE_APPID 等读不到 → 前端误报"未配置"。
+// 这里显式按候选路径列表加载，覆盖 dev / 打包 / 双击三种场景。注意：上面的 import
+// 语句虽在文件顶部，但 esbuild bundle 后整文件是一个 CJS 模块，顶层代码按书写顺序
+// 执行——这些 service 模块的副作用（如读 env 建客户端）发生在调用时而非 import 时，
+// 所以在 registerIpcHandlers 之前完成 dotenv 加载即可。
+for (const candidate of [
+  join(__dirname, '..', '..', '.env'), // dev：dist-electron/main/main.cjs → 项目根
+  join(process.cwd(), '.env'),         // npm run dev / CLI 启动
+  join(app?.getPath?.('exe') ?? '', '..', '.env'), // 打包后双击：exe 同级或上级
+]) {
+  try {
+    loadDotenv({path: resolve(candidate)});
+  } catch {
+    /* 单个候选路径缺失不致命，继续试下一个 */
+  }
+}
 
 declare const __dirname: string;
 

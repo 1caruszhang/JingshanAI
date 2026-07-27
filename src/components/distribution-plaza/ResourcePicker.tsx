@@ -24,12 +24,12 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import {AlertCircle, Megaphone} from 'lucide-react';
-import {channelTypeLabel} from '@/lib/chaojimeijie-labels';
-import type {ChaojimeijieResource} from '@/types/domain';
+import {channelTypeLabel, platformLabel} from '@/lib/chaojimeijie-labels';
+import type {ChaojimeijieAnyResource} from '@/types/domain';
 import ResourceCard from './ResourceCard';
 
 export interface ResourcePickerProps {
-  resources: ChaojimeijieResource[];
+  resources: ChaojimeijieAnyResource[];
   loading: boolean;
   /** true：凭据未配置 / API 失败 → 友好空状态。 */
   unavailable: boolean;
@@ -39,6 +39,8 @@ export interface ResourcePickerProps {
   onToggleSelect: (id: number) => void;
   /** T4 推荐场景：被标记为推荐的资源 id 集合；T3 广场不传。 */
   recommendedIds?: Set<number>;
+  /** 当前展开的分组的可读标签列表（面包屑用）；onActiveGroupsChange 回调上报。 */
+  onActiveGroupsChange?: (labels: string[]) => void;
 }
 
 export default function ResourcePicker({
@@ -48,24 +50,41 @@ export default function ResourcePicker({
   selectedIds,
   onToggleSelect,
   recommendedIds,
+  onActiveGroupsChange,
 }: ResourcePickerProps) {
   const {t, cls} = useTheme();
 
-  // 按 channel_type 分组。null/unknown 归入「其他频道」（code 100）。
-  // 用 Map 保留首次出现顺序，让面板呈现稳定的领域排列（与 T2 一致）。
+  // 按 kind 选分组键：news → channelType，we-media → platform。
+  // null/unknown 归入「其他」（news code 100 / we-media code 22）。
+  // 用 Map 保留首次出现顺序，让面板呈现稳定的领域排列。
+  const isWeMedia = resources[0]?.kind === 'we-media';
   const grouped = useMemo(() => {
-    const map = new Map<string, {code: number | null; items: ChaojimeijieResource[]}>();
+    const map = new Map<string, {code: number | null; items: ChaojimeijieAnyResource[]}>();
+    const fallbackCode = isWeMedia ? 22 : 100; // we-media OTHER=22；news 其他频道=100
     for (const r of resources) {
-      const key = String(r.channelType ?? '100');
+      // 显式 kind 判别，收窄联合类型（TS 无法靠外部 boolean 自动收窄）
+      const raw = r.kind === 'we-media' ? r.platform : r.channelType;
+      const key = String(raw ?? fallbackCode);
       const entry = map.get(key);
       if (entry) {
         entry.items.push(r);
       } else {
-        map.set(key, {code: r.channelType, items: [r]});
+        map.set(key, {code: raw ?? fallbackCode, items: [r]});
       }
     }
     return Array.from(map.entries()).map(([key, val]) => ({key, ...val}));
-  }, [resources]);
+  }, [resources, isWeMedia]);
+
+  // 上报当前展开分组的可读标签（面包屑用）。defaultValue 全展开 → 初始上报全部。
+  // Accordion onValueChange 给 value 数组（group.key），映射成 label 后回调。
+  const reportLabels = (keys: string[]) => {
+    if (!onActiveGroupsChange) return;
+    const labels = keys
+      .map((k) => grouped.find((g) => g.key === k))
+      .filter((g): g is {key: string; code: number | null; items: ChaojimeijieAnyResource[]} => Boolean(g))
+      .map((g) => (isWeMedia ? platformLabel(g.code) : channelTypeLabel(g.code)));
+    onActiveGroupsChange(labels);
+  };
 
   if (loading) {
     return (
@@ -115,9 +134,10 @@ export default function ResourcePicker({
       type="multiple"
       className={cn('space-y-2', cls('', ''))}
       defaultValue={grouped.map((g) => g.key)}
+      onValueChange={(value) => reportLabels(value as string[])}
     >
       {grouped.map((group) => {
-        const label = channelTypeLabel(group.code);
+        const label = isWeMedia ? platformLabel(group.code) : channelTypeLabel(group.code);
         return (
           <AccordionItem
             key={group.key}

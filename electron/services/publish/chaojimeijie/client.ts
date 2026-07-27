@@ -78,6 +78,34 @@ export interface MediaResource {
   remark?: string | null;
 }
 
+/** /we-media/resource 资源项（自媒体，字段集与新闻媒体 MediaResource 完全不同）。
+ *  字段定义见 超级媒介api通用说明.md L267-291。 */
+export interface WeMediaResource {
+  id: number;
+  name: string;
+  entranceLink?: string | null;
+  caseLink?: string;
+  remark?: string | null;
+  price: number;
+  videoPrice?: number;
+  trendPrice?: number;
+  publishedAvg?: number;
+  publishedRate?: number;
+  platform?: number;
+  area?: number;
+  industryCategory?: number;
+  fansNumber?: number;
+  readNumber?: number;
+  likeNumber?: number;
+  publishDaily?: number;
+  isAuthenticated?: boolean;
+  isOfficial?: boolean;
+  canVideo?: boolean;
+  canTrend?: boolean;
+  canWeekend?: boolean;
+  status: number;
+}
+
 /** /media/order/query 订单结果。 */
 export interface OrderResult {
   sn: string;
@@ -102,6 +130,24 @@ export interface CreateOrderInput {
 /** /media/order 创建订单结果。 */
 export interface CreateOrderResult {
   partnerSn: string;
+}
+
+/** /we-media/order 创建自媒体订单入参（doc L315-326）。
+ *  publish_form/publish_type/account_rule 为自媒体独有必填项。 */
+export interface CreateWeMediaOrderInput {
+  sn: string;
+  resourceId: number;
+  title: string;
+  /** 内容预览地址（URL 格式，与新闻媒体的富文本 content 语义不同）。 */
+  content: string;
+  /** 发布形式 1: 图文发布 2: 优先图文，未通过则截图发布。 */
+  publishForm: number;
+  /** 发布类型 1: 图文 2: 视频 3: 动态。 */
+  publishType: number;
+  /** 发布规则 2: 只允许更换同类型账号 3: 不允许换号发布。 */
+  accountRule: number;
+  remark?: string;
+  owner?: string;
 }
 
 // ── getConfig ────────────────────────────────────────────────────────────────
@@ -239,6 +285,62 @@ export function createChaojimeijieClient(opts: CreateClientOpts = {}) {
       const params: SignParams = {sn};
       const data = await get<Record<string, unknown>[]>('/media/order/query', params);
       // API 返回 data 为 list；逐项 snake_case → camelCase 映射
+      return data.map((d) => {
+        const r = d as {
+          sn: string;
+          status: number;
+          url?: string | null;
+          screenshot?: string | null;
+          published_at?: string | null;
+          feedback?: {reason?: string; url?: string; screenshot?: string} | null;
+        };
+        return {
+          sn: r.sn,
+          status: r.status,
+          url: r.url ?? null,
+          screenshot: r.screenshot ?? null,
+          publishedAt: r.published_at ?? null,
+          feedback: r.feedback ?? null,
+        };
+      });
+    },
+
+    // ── 自媒体（/we-media/*）─────────────────────────────────────────────────
+
+    /** GET /we-media/resource：获取自媒体资源（分页）。 */
+    async listWeMediaResources(opts?: {page?: number; size?: number}): Promise<{total: number; items: WeMediaResource[]}> {
+      const params: SignParams = {
+        page: opts?.page ?? 1,
+        size: opts?.size ?? 20,
+      };
+      return get<{total: number; items: WeMediaResource[]}>('/we-media/resource', params);
+    },
+
+    /** POST /we-media/order：创建自媒体订单。
+     *  doc §创建自媒体订单：title/content/remark/owner 需 urlencode；
+     *  publish_form/publish_type/account_rule 为自媒体独有必填项。 */
+    async createWeMediaOrder(input: CreateWeMediaOrderInput): Promise<CreateOrderResult> {
+      const params: SignParams = {
+        sn: input.sn,
+        resource_id: input.resourceId,
+        title: encodeURIComponent(input.title),
+        content: encodeURIComponent(input.content),
+        publish_form: input.publishForm,
+        publish_type: input.publishType,
+        account_rule: input.accountRule,
+      };
+      if (input.remark !== undefined) params.remark = encodeURIComponent(input.remark);
+      if (input.owner !== undefined) params.owner = encodeURIComponent(input.owner);
+      const data = await post<{partner_sn: string}>('/we-media/order', params);
+      return {partnerSn: data.partner_sn};
+    },
+
+    /** GET /we-media/order/query：查询自媒体订单状态（按 sn 批量，≤20/批）。
+     *  响应字段与 /media/order/query 一致（OrderResult 复用）；
+     *  自媒体订单状态不含 10/11/12（补发/收录为新闻媒体独有），statusMapper 自带兼容。 */
+    async queryWeMediaOrders(sn: string[]): Promise<OrderResult[]> {
+      const params: SignParams = {sn};
+      const data = await get<Record<string, unknown>[]>('/we-media/order/query', params);
       return data.map((d) => {
         const r = d as {
           sn: string;

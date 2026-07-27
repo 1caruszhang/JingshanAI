@@ -16,15 +16,11 @@ import {useTheme} from '@/hooks/use-theme';
 import {Card} from '@/components/ui/card';
 import {Badge} from '@/components/ui/badge';
 import {Skeleton} from '@/components/ui/skeleton';
-import {Newspaper, Megaphone, CheckCircle2, AlertCircle} from 'lucide-react';
+import {Newspaper, Megaphone, AlertCircle} from 'lucide-react';
 import {publishService} from '@/services/publishService';
 import {chaojimeijieApi} from '@/lib/electron-api';
-import {
-  channelTypeLabel,
-  recordSituationLabel,
-  newsSourceLabel,
-} from '@/lib/chaojimeijie-labels';
-import type {ChannelStat, ChaojimeijieResource} from '@/types/domain';
+import ResourceCard from '@/components/distribution-plaza/ResourceCard';
+import type {ChannelStat, ChaojimeijieAnyResource} from '@/types/domain';
 
 /** ISO 日期 → MM-DD（与 DashboardView.formatStatDate 对齐，本分区局部使用）。 */
 function formatStatDate(iso: string | null | undefined): string {
@@ -40,7 +36,7 @@ export default function ChaojimeijieSection() {
   const {t, cls} = useTheme();
   const [loading, setLoading] = useState(true);
   const [channels, setChannels] = useState<ChannelStat[]>([]);
-  const [resources, setResources] = useState<ChaojimeijieResource[]>([]);
+  const [resources, setResources] = useState<ChaojimeijieAnyResource[]>([]);
   const [resourcesTotal, setResourcesTotal] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
 
@@ -198,51 +194,9 @@ export default function ChaojimeijieSection() {
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-            {resources.map((r) => {
-              const recordLabel = recordSituationLabel(r.recordSituation);
-              const newsLabel = newsSourceLabel(r.newsSource);
-              return (
-                <Card
-                  key={r.id}
-                  className={cn(
-                    'p-3 flex flex-col gap-1.5',
-                    cls('bg-white border-gray-200/50', 'bg-[#1c1c1f] border-white/5'),
-                  )}
-                >
-                  <h3
-                    className={cn(
-                      'text-sm font-bold leading-tight line-clamp-2',
-                      cls('text-gray-900', 'text-white'),
-                    )}
-                    title={r.name}
-                  >
-                    {r.name}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <Badge className="text-[10px] px-1.5 py-0 bg-[#0070F3]/10 text-[#0070F3] border-[#0070F3]/20">
-                      ¥{r.price} {t.agentPlazaChannelsResourcePriceSuffix ?? '元'}
-                    </Badge>
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
-                      {channelTypeLabel(r.channelType)}
-                    </Badge>
-                  </div>
-                  <div
-                    className={cn(
-                      'flex items-center gap-2 text-[10px]',
-                      cls('text-gray-500', 'text-zinc-400'),
-                    )}
-                  >
-                    {recordLabel !== '—' && (
-                      <span className="flex items-center gap-0.5">
-                        <CheckCircle2 className="w-2.5 h-2.5" />
-                        {recordLabel}
-                      </span>
-                    )}
-                    {newsLabel !== '—' && <span>{newsLabel}</span>}
-                  </div>
-                </Card>
-              );
-            })}
+            {resources.map((r) => (
+              <ResourceCard key={r.id} resource={r} />
+            ))}
           </div>
         )}
       </div>
