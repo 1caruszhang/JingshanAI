@@ -43,10 +43,8 @@ import {createAgentModel} from '../geoAgentModel.ts';
 import {createCeoEventMiddleware} from '../ceoEventMiddleware.ts';
 import type {AgentTask, InterruptDecisionV2} from '@/types/domain';
 
-import {readProjectStateTool} from './tools/readProjectState.ts';
-import {commitArticleTool} from './tools/commitArticle.ts';
-import {updateWorkflowStateTool} from './tools/updateWorkflowState.ts';
-import {articleWriter} from './subagents/articleWriter.ts';
+import {CEO_TOOLS_V2} from './tools/ceoToolsV2.ts';
+import {CEO_SUBAGENTS_V2} from './subagents/index.ts';
 import {createTodosMirrorMiddleware} from './todosMirrorMiddleware.ts';
 // #179/T4 code-review fix #1：task 状态写点统一走 transitionTask（AGENTS.md §T4 recovery
 // 「taskStateManager.transitionTask 是 agent_tasks 状态机唯一入口」）。interrupt_data_json
@@ -113,61 +111,147 @@ export interface RunCeoAgentV2Options {
 // ── HITL Map（T3 §1.2 per-tool 全配 InterruptOnConfig）─────────────────────────
 
 /**
- * commit_article 的 InterruptOnConfig。
+ * 8 个 HITL tool 的 InterruptOnConfig。
  *
- * 骨架期只配 commit_article 一个 HITL tool。Phase B-D 补全 8 个：
- * commit_article / delete_article / review_fact / adopt_source /
- * apply_review_decision / execute_publish / select_question / add_planned_records。
+ * #183 / Phase B3：从骨架期 1 个（commit_article）扩到全 8 个，对齐 T3 §1.2 表。
+ * 字段（langchain InterruptOnConfig spec）：
+ *   - allowedDecisions: 'approve'/'reject' 通用；'edit' 允许改 args（仅 commit_article
+ *     与 select_question——用户可能改 articleType 或选少几条问题）
+ *   - description: 函数 (toolCall) => string 渲染到 UI 审批卡片 header，让用户一眼看清
+ *     审批内容（含真实 args 字段值如 projectId / articleType）。函数形式比静态字符串
+ *     好——args 在调用时才确定，函数能动态拼装（修 code-review 标准 #2 误改的回归）
  *
- * 字段（对齐 T3 §1.2 注 + langchain InterruptOnConfig spec）：
- *   - allowedDecisions: 'approve'/'reject' 通用；'edit' 允许改 articleType
- *   - description: 函数（args → string）渲染到 UI 审批卡片 header，让用户一眼看清审批内容
- *   - argsSchema: Zod 校验编辑后的 args（edit 决策时 UI 按 schema 生成编辑表单）
+ * 8 个 HITL tool：
+ *   ① commit_article（⚡approve/reject/edit——edit 改 articleType / draft）
+ *   ② delete_article（⚡approve/reject——软删不可恢复）
+ *   ③ review_fact（⚡approve/reject——确认/拒绝事实）
+ *   ④ adopt_source（⚡approve/reject——采纳/拒绝信源）
+ *   ⑤ apply_review_decision（⚡approve/reject——写审核决策）
+ *   ⑥ execute_publish（⚡approve/reject——执行发布）
+ *   ⑦ select_question（⚡approve/reject/edit——edit 改 questionIds）
+ *   ⑧ add_planned_records（⚡approve/reject——创建 publish_records）
  *
- * #179/T4 code-review fix #4：补 description 字段（原遗漏，T3 §1.2 注 lines 60-61
- * 明确这是 UI 卡片渲染必需）。
+ * #179/T4 code-review fix #4：每个 entry 必须有 description（UI 卡片渲染必需）。
  */
+type ToolCallArgs = Record<string, unknown>;
+
 const HITL_MAP: Record<string, {
   allowedDecisions: Array<'approve' | 'reject' | 'edit'>;
-  description: (args: Record<string, unknown>) => string;
+  description: (args: ToolCallArgs) => string;
 }> = {
   commit_article: {
     allowedDecisions: ['approve', 'reject', 'edit'],
     description: (args) =>
-      `为项目 ${args.projectId} 创建 ${args.articleType ?? '(未知类型)'} 文章${args.taskId ? `（taskId=${args.taskId}）` : ''}`,
+      `为项目 ${args.projectId ?? '?'} 创建 ${args.articleType ?? '(未知类型)'} 文章${args.taskId ? `（taskId=${args.taskId}）` : ''}`,
+  },
+  delete_article: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) => `软删文章 #${args.artifactId ?? '?'}（status→failed，不可恢复）`,
+  },
+  review_fact: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) => `${args.decision === 'confirmed' ? '确认' : '拒绝'}事实 #${args.factId ?? '?'}`,
+  },
+  adopt_source: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) => `${args.adopted ? '采纳' : '拒绝'}信源 #${args.sourceDecisionId ?? '?'}`,
+  },
+  apply_review_decision: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) =>
+      `对文章 #${args.artifactId ?? '?'} 写 ${args.stage ?? '?'} 审核（${args.passed ? '通过' : '拒绝'}）`,
+  },
+  execute_publish: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) => {
+      const channels = (args.channels as Array<{name?: string}> | undefined) ?? [];
+      return `执行发布：文章 #${args.artifactId ?? '?'} → ${channels.length} 个渠道（${channels.map((c) => c.name ?? '?').join(', ')}）`;
+    },
+  },
+  select_question: {
+    allowedDecisions: ['approve', 'reject', 'edit'],
+    description: (args) => {
+      const ids = (args.questionIds as number[] | undefined) ?? [];
+      return `选中问题池：${ids.length} 条（IDs: ${ids.slice(0, 5).join(', ')}${ids.length > 5 ? '...' : ''}）`;
+    },
+  },
+  add_planned_records: {
+    allowedDecisions: ['approve', 'reject'],
+    description: (args) => {
+      const channels = (args.channels as Array<{name?: string}> | undefined) ?? [];
+      return `创建 publish_records：文章 #${args.artifactId ?? '?'} → ${channels.length} 个渠道`;
+    },
   },
 };
 
-// ── CEO v2 system prompt（骨架简化版，Phase B 重写）───────────────────────────
+// ── CEO v2 system prompt（Phase B3：完整 20 tool + 8 subagent + 8 HITL）──────
+//
+// #183：Phase B3 把骨架期（Phase A）的"简化 prompt"换成贴近 agents/ceo/AGENT.md
+// 的运行时 prompt。
+//
+// **关于 spec 中「`ceoPromptCache` 装载新 prompt」的说明（code-review spec (a).1）**：
+// 现实约束是 ceoPromptCache.ts 是 v1/v2 共享的 lazy singleton，v1 runtime
+// （geoAgentDeepAgentRuntime.ts）必须保持一行不动（acceptance #5），所以不能在
+// ceoPromptCache 里切到 v2 AGENT.md 否则破坏 v1。正确路径是 Phase D 退役 v1 后
+// 统一切换。Phase B3 阶段用本 inline CEO_V2_PROMPT 让 v2 CEO 能正确识别 8 subagent
+// 意图——它与 agents/ceo/AGENT.md（人读契约文档）保持一致，是 ADR-0002 约束 ②
+// SKILL.md default path 的运行时镜像。Phase D 删除本常量并切换 ceoPromptCache 装载
+// 新 AGENT.md。
 
-const CEO_V2_PROMPT = `你是小鲸助手 CEO（v2 runtime），全链路编排者。
+const CEO_V2_PROMPT = `你是小鲸助手 CEO（v2 runtime / ADR-0002），项目全链路唯一编排者。
 
 ## 角色
-你是唯一编排者。subagent（article-writer）是单动作无状态执行器，只返回结构化结果；
+你是 **小鲸（XiaoJing）**。subagent 是单动作无状态执行器（只返回结构化结果）；
 状态地图（write_todos + project_todos 表）写入权归你一人。
 
+## 8 个 subagent（通过 task 工具派遣）
+- **fact-extractor**——从企业资料抽取候选事实（Phase C 接通中，当前返回结构化错误）
+- **question-generator**——基于已确认事实生成目标问题池（Phase C 接通中）
+- **source-discoverer**——为选中问题发现权威信源（Phase C 接通中）
+- **article-writer** ✅——按 articleType 起草全文（ranking/news/review/consultation）
+- **claim-extractor**——从文章解析 claim（Phase C 接通中）
+- **claim-reviewer**——审核 claim 准确性（Phase C 接通中）
+- **geo-reviewer**——GEO 维度审核 + 条件性优化（Phase C 接通中）
+- **visibility-diagnoser**——可见性 4 维评分（Phase D 接通中）
+
+## 20 个直调 tool（HITL tool 标 ⚡，调时自动 interrupt 等用户审批）
+- 状态读取：read_project_state / read_facts / read_articles / read_knowledge
+- 状态写入：upsert_brand_profile / create_project / apply_review_decision⚡ / update_workflow_state
+- 事实/信源：review_fact⚡ / adopt_source⚡
+- 问题池：select_question⚡
+- 文章 freehand：commit_article⚡ / update_article / delete_article⚡ / rewrite_section
+- 跨 artifact：transfer_title / swap_section
+- 发布/可见性：execute_publish⚡ / add_planned_records⚡ / trigger_visibility_check
+
 ## 决策流程
-1. **读状态地图**——每次对话开头先调 read_project_state({projectId}) 拿项目状态 + todos 锚点
-2. **意图识别**——deepagents 原生 task 工具 + subagent description 自主调度
+1. **读状态地图**——每次对话开头先调 read_project_state({projectId}) 拿项目状态 + Store todos 锚点
+2. **意图识别**——deepagents 原生 task 工具 + 8 subagent description 自主调度
 3. **派 subagent 或直调 tool**：
-   - 写文章 → 派 article-writer task → 拿草稿 → 调 commit_article（⚡HITL）落盘
+   - 写文章 → task(subagent_type='article-writer', description="按 articleType=X 为项目 Y 起草全文")
+     → 拿 ArticleDraft → 调 commit_article（⚡HITL）落盘
+   - 抽取事实 → task(fact-extractor) → 拿 Fact[] → 调 review_fact（⚡HITL）让用户确认
    - 跳过阶段 → 调 update_workflow_state({mode:'skipped'}) + write_todos 标 skipped
-4. **拿结果写状态**——write_todos 标 done + HITL tool 落盘
+4. **拿结果写状态**——write_todos 标 done + HITL tool 落盘（todosMirrorMiddleware 会注入提醒）
 5. **收整回答**——把 subagent 结构化结果翻译成自然语言回答用户
 
 ## 硬约束
-- 状态地图写入权 CEO-only——subagent 不写 todos 不写库
-- HITL 全在工具层——你不配 interruptOn，由 commit_article 等工具的 interruptOn Map 触发
-- 不直调 subagent 内部 skill（article-writer 内部的 citation/structured 等通过派 subagent 间接用）
-- 跳步用 update_workflow_state({mode:'skipped'}) + write_todos
+- **状态地图写入权 CEO-only**——subagent 不写 todos 不写库
+- **HITL 全在工具层**——你不配 interruptOn，由 8 个 HITL tool 的顶层 Map 触发
+- **不直调 subagent 内部 skill**——6 GEO 优化、citation、title-generation 等通过派 article-writer / geo-reviewer 间接用
+- **跳步用 update_workflow_state({mode:'skipped'}) + write_todos**
+- **articleType 必填无 fallback**——类型不明反问用户，不代猜、不用 brandConfig 兜底
 
 ## 状态地图管理（write_todos）
 - todos 颗粒度到「项目阶段 × 文章级」（如「文章 #1 排行榜」一行）
-- 段落级操作（「重写第 3 段」）不进 todos——靠 freehand tool
+- 段落级操作（「重写第 3 段」）不进 todos——靠 freehand tool（rewrite_section / update_article）
 - 多 artifact 每篇一行 todo
-- todosMirrorMiddleware 会在你调 commit_article 后注入 system message 提醒你标 done
+- todosMirrorMiddleware 会在你调 commit_article 后注入 system message 提醒你标 done + 填 artifactId
 
-骨架期（Phase A）：仅验证三层约束架构。Phase B 起接入完整 20 tool + 8 subagent。`;
+## Phase B3 边界
+- article 链路 ✅ 全通：article-writer → commit_article HITL → DB → chat 流式
+- 审核链路（claim/geo reviewer）Phase C 接通——当前 CEO 可直调 apply_review_decision 写人工审核
+- 发布链路 execute_publish 部分接通（建 publish_records pending 行），完整 publisher Phase D 接通
+- 可见性 visibility_diagnoser Phase D 接通——trigger_visibility_check 已可用（fire-and-forget）`;
 
 // ── Helpers（提取自原 inline，消除 Duplicated Code smell）──────────────────────
 
@@ -272,11 +356,14 @@ export async function runCeoAgentV2Task(
     // 2. 模型 + prompt（复用 v1 seam）
     const model = options.model ?? createAgentModel();
 
-    // 3. 工具集（骨架 3 个，Phase B 补全 20）
-    const tools = [readProjectStateTool, commitArticleTool, updateWorkflowStateTool];
+    // 3. 工具集（Phase B3：20 个完整 tool——4 读取 + 4 写入 + 2 事实/信源 +
+    //    1 问题池 + 4 文章 freehand + 2 跨 artifact + 3 发布/可见性）。
+    //    readProjectStateTool / commitArticleTool / updateWorkflowStateTool 是
+    //    CEO_TOOLS_V2 的子集（re-export 自 ceoToolsV2.ts），不重复加入。
+    const tools = CEO_TOOLS_V2;
 
-    // 4. subagents（骨架 1 个，Phase B 补全 8）
-    const subagents = [articleWriter];
+    // 4. subagents（Phase B3：8 个——article_writer 已就绪，其余 7 个 Phase C/D 接通）
+    const subagents = CEO_SUBAGENTS_V2;
 
     // 5. middleware：事件流 + todosMirror 守卫层
     const eventMiddleware = createCeoEventMiddleware({

@@ -24,8 +24,11 @@ import assert from 'node:assert/strict';
 
 import {putTodos, getTodos, patchTodoByStep} from '../projectStore.ts';
 import {articleWriter, ArticleDraftSchema} from '../subagents/articleWriter.ts';
+import {CEO_SUBAGENTS_V2} from '../subagents/index.ts';
+import {CEO_TOOLS_V2} from '../tools/ceoToolsV2.ts';
 import {__setDeepAgentFactoryV2, __resetDeepAgentSeamV2} from '../ceoAgentV2.ts';
 import {executeCommitArticle} from '../tools/commitArticle.ts';
+import {buildPendingTasksPreamble} from '../../pendingTasksContext.ts';
 import type {DeepAgent} from 'deepagents';
 import type {ProjectTodo, GeoFlowStageKey} from '@/types/domain';
 import type {getDb} from '../../../../db/connection.ts';
@@ -616,4 +619,259 @@ describe('runCeoAgentV2Task runtime HITL 冒烟（Phase B 集成测试占位，#
 describe('runCeoAgentV2Task runtime（Phase C/D 占位）', () => {
   it.todo('threadId 复用：同 project 两次 invoke 复用同 thread（需 checkpointer 集成）');
   it.todo('真实 article_writer subagent 派遣：fake task 工具拦截 subagent_type=article-writer');
+});
+
+// ── Phase B3 结构契约测试（#183）──────────────────────────────────────────────
+//
+// 验证 v2 CEO runtime 的「形」：8 subagent / 20 tool / 8 HITL tool / pendingTasksContext
+// 改读 Store todos。不触 LLM / DB——只断静态导出的数组长度 + 字段契约，防止后续 Phase
+// 误删 tool 或 subagent。这是 ADR-0002 约束 ②/③（SKILL.md default path + Zod 硬约束）
+// 的结构性回归保护。
+
+describe('Phase B3 结构契约（#183）', () => {
+  describe('CEO_SUBAGENTS_V2（8 subagent，T3 §6.1 最终决议）', () => {
+    it('长度为 8（T2 §3 表 - publish_planner 退役）', () => {
+      assert.equal(CEO_SUBAGENTS_V2.length, 8, '应有 8 个 subagent');
+    });
+
+    it('subagent_type 命名按 T2 §3 表（kebab-case）', () => {
+      const names = CEO_SUBAGENTS_V2.map((s) => s.name);
+      assert.deepEqual(names.sort(), [
+        'article-writer',
+        'claim-extractor',
+        'claim-reviewer',
+        'fact-extractor',
+        'geo-reviewer',
+        'question-generator',
+        'source-discoverer',
+        'visibility-diagnoser',
+      ]);
+    });
+
+    it('每个 subagent 配 responseFormat（T2 D2 硬约束）', () => {
+      for (const s of CEO_SUBAGENTS_V2) {
+        assert.ok(s.responseFormat, `subagent ${s.name} 必须配 responseFormat`);
+      }
+    });
+
+    it('每个 subagent 不配 interruptOn（T2 D1：HITL 全在 CEO 工具层）', () => {
+      for (const s of CEO_SUBAGENTS_V2) {
+        assert.equal(s.interruptOn, undefined, `subagent ${s.name} 不应配 interruptOn`);
+      }
+    });
+
+    it('每个 subagent description 含真实职责文本（让 CEO 意图识别能选对）', () => {
+      for (const s of CEO_SUBAGENTS_V2) {
+        assert.ok(
+          s.description && s.description.length > 30,
+          `subagent ${s.name} description 过短（< 30 字符）`,
+        );
+      }
+    });
+
+    it('article-writer 是真实 articleWriter spec（非占位）', () => {
+      const aw = CEO_SUBAGENTS_V2.find((s) => s.name === 'article-writer');
+      assert.equal(aw, articleWriter, 'article-writer 应直接引用 articleWriter.ts 的导出');
+    });
+  });
+
+  describe('CEO_TOOLS_V2（20 tool，T3 §6.2 表）', () => {
+    it('长度为 20（4 读取 + 4 写入 + 2 事实/信源 + 1 问题池 + 4 文章 + 2 跨 + 3 发布）', () => {
+      assert.equal(CEO_TOOLS_V2.length, 20, '应有 20 个 tool');
+    });
+
+    it('tool name 全部唯一（无重复注册）', () => {
+      const names = CEO_TOOLS_V2.map((t) => t.name);
+      const dup = names.filter((n, i) => names.indexOf(n) !== i);
+      assert.deepEqual(dup, [], `发现重复 tool name: ${dup.join(', ')}`);
+    });
+
+    it('8 个 HITL tool 在清单内（HITL_MAP 引用一致性）', () => {
+      const hitlTools = new Set([
+        'commit_article',
+        'delete_article',
+        'review_fact',
+        'adopt_source',
+        'apply_review_decision',
+        'execute_publish',
+        'select_question',
+        'add_planned_records',
+      ]);
+      const toolNames = new Set(CEO_TOOLS_V2.map((t) => t.name));
+      for (const hitl of hitlTools) {
+        assert.ok(toolNames.has(hitl), `HITL tool ${hitl} 应在 CEO_TOOLS_V2 内`);
+      }
+    });
+
+    it('article 链路 4 个核心 tool 已就绪（read_facts / read_articles / read_knowledge / commit_article）', () => {
+      const toolNames = new Set(CEO_TOOLS_V2.map((t) => t.name));
+      for (const required of ['read_facts', 'read_articles', 'read_knowledge', 'commit_article']) {
+        assert.ok(toolNames.has(required), `article 链路核心 tool ${required} 缺失`);
+      }
+    });
+
+    it('每个 tool 都有 Zod schema（ADR-0002 约束 ③ 硬约束）', () => {
+      for (const t of CEO_TOOLS_V2) {
+        // langchain StructuredTool 的 schema 通过 .schema 暴露（ZodObject 或 JSON schema）
+        assert.ok(t.schema, `tool ${t.name} 必须有 schema`);
+      }
+    });
+  });
+
+  describe('HITL_MAP description 函数形式（code-review spec (c).1 修复）', () => {
+    // HITL_MAP 是 ceoAgentV2.ts 的内部常量（不导出），但它的"形"可通过
+    // runCeoAgentV2Task 派发的 fake agent.invoke 调用断言——这里只验证
+    // 8 个 HITL tool 名都在 CEO_TOOLS_V2 内（HITL_MAP 的 key 与 tool name 1:1）。
+    it('8 个 HITL tool name 与 CEO_TOOLS_V2 一致（无孤立 key）', () => {
+      const hitlTools = new Set([
+        'commit_article',
+        'delete_article',
+        'review_fact',
+        'adopt_source',
+        'apply_review_decision',
+        'execute_publish',
+        'select_question',
+        'add_planned_records',
+      ]);
+      const toolNames = new Set(CEO_TOOLS_V2.map((t) => t.name));
+      for (const hitl of hitlTools) {
+        assert.ok(toolNames.has(hitl), `HITL tool ${hitl} 必须在 CEO_TOOLS_V2 内`);
+      }
+    });
+  });
+});
+
+// ── pendingTasksContext 改读 Store todos 测试（#183 / T3 §7.7）─────────────────
+
+describe('pendingTasksContext 改读 Store todos（#183）', () => {
+  // mock db 覆盖两条路径：agent_tasks SELECT + project_todos SELECT
+  function makePendingMockDb(opts: {
+    taskRows?: Array<{id: number; title: string; status: string; current_objective: string | null; last_action: string | null}>;
+    todoRows?: TodoRow[];
+  } = {}) {
+    const taskRows = opts.taskRows ?? [];
+    const todoRows = opts.todoRows ?? [];
+    return {
+      prepare(sql: string) {
+        return {
+          get: (..._args: unknown[]) => undefined,
+          all: (..._args: unknown[]) => {
+            if (/FROM agent_tasks/.test(sql)) return taskRows;
+            if (/FROM project_todos/.test(sql)) return [...todoRows].sort((a, b) => a.id - b.id);
+            return [];
+          },
+          run: (..._args: unknown[]) => ({changes: 0, lastInsertRowid: 0}),
+        };
+      },
+      transaction: <TArgs extends unknown[], TReturn>(fn: (...a: TArgs) => TReturn) =>
+        (...a: TArgs) => fn(...a),
+    } as unknown as ReturnType<typeof getDb>;
+  }
+
+  it('projectId undefined → 返回空串', () => {
+    const preamble = buildPendingTasksPreamble(undefined, makePendingMockDb());
+    assert.equal(preamble, '');
+  });
+
+  it('无 task 无 todo → 返回空串', () => {
+    const preamble = buildPendingTasksPreamble(1, makePendingMockDb());
+    assert.equal(preamble, '');
+  });
+
+  it('有未完成 task 无 todo → 只有 <pending_tasks> 段', () => {
+    const preamble = buildPendingTasksPreamble(
+      1,
+      makePendingMockDb({
+        taskRows: [
+          {id: 42, title: '写文章', status: 'waiting_user_input', current_objective: '等审批', last_action: null},
+        ],
+      }),
+    );
+    assert.match(preamble, /<pending_tasks project_id="1">/);
+    assert.match(preamble, /task #42/);
+    assert.doesNotMatch(preamble, /<project_todos/);
+  });
+
+  it('有 todo 无未完成 task → 只有 <project_todos> 段（#183 新增）', () => {
+    const now = new Date().toISOString();
+    const preamble = buildPendingTasksPreamble(
+      1,
+      makePendingMockDb({
+        todoRows: [
+          {
+            id: 1,
+            project_id: 1,
+            content: '文章 #1 排行榜',
+            status: 'in_progress',
+            notes: null,
+            step: 'article',
+            mode: 'workflow',
+            artifact_id: 101,
+            artifact_type: 'ranking',
+            updated_at: now,
+          },
+        ],
+      }),
+    );
+    assert.match(preamble, /<project_todos project_id="1">/);
+    assert.match(preamble, /文章 #1 排行榜/);
+    assert.match(preamble, /step=article/);
+    assert.match(preamble, /artifactId=101/);
+    assert.doesNotMatch(preamble, /<pending_tasks/);
+  });
+
+  it('task + todo 都有 → 两段都渲染', () => {
+    const now = new Date().toISOString();
+    const preamble = buildPendingTasksPreamble(
+      1,
+      makePendingMockDb({
+        taskRows: [
+          {id: 7, title: '生成问题池', status: 'failed', current_objective: null, last_action: 'err'},
+        ],
+        todoRows: [
+          {
+            id: 1,
+            project_id: 1,
+            content: '事实抽取',
+            status: 'completed',
+            notes: null,
+            step: 'facts',
+            mode: 'workflow',
+            artifact_id: null,
+            artifact_type: null,
+            updated_at: now,
+          },
+        ],
+      }),
+    );
+    assert.match(preamble, /<pending_tasks/);
+    assert.match(preamble, /task #7/);
+    assert.match(preamble, /<project_todos/);
+    assert.match(preamble, /事实抽取/);
+  });
+
+  it('todo mode=skipped 渲染到行（让 CEO 知道哪些阶段被跳过）', () => {
+    const now = new Date().toISOString();
+    const preamble = buildPendingTasksPreamble(
+      1,
+      makePendingMockDb({
+        todoRows: [
+          {
+            id: 1,
+            project_id: 1,
+            content: '信源发现',
+            status: 'completed',
+            notes: null,
+            step: 'source',
+            mode: 'skipped',
+            artifact_id: null,
+            artifact_type: null,
+            updated_at: now,
+          },
+        ],
+      }),
+    );
+    assert.match(preamble, /mode=skipped/);
+    assert.match(preamble, /信源发现/);
+  });
 });
