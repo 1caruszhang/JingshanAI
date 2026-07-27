@@ -503,7 +503,7 @@ describe('端到端冒烟（task:artifact = 1:N）— ADR-0001/0002 不变量 2'
 // 本 Scenario 锁**两入口同输入在共享编排产物下最终 agent_artifacts 字段一致**（post-BCG）。
 
 describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 — ADR-0002 不变量 6 / #186', () => {
-  it('chat 入口（origin=agent）与按钮入口（origin=ipc-button）同输入 → artifacts 同走审核链到 approved，字段一致 + Store.todos step 序列一致', () => {
+  it('chat 入口（origin=agent）与按钮入口（origin=ipc-button）同输入 → artifacts 同走审核链到 approved，字段一致（Store.todos 序列断言见下方 it.todo）', () => {
     const {db, seedAgentTask, seedArtifact} = makeMemoryDb();
     // 入口 A（chat）：origin='agent'
     seedAgentTask({
@@ -565,31 +565,20 @@ describe('Scenario 1（改写）：两入口同输入 → 最终状态一致 —
     assert.equal(b?.review_status, 'approved', '入口 B artifact 最终 approved');
     assert.equal(a?.review_status, b?.review_status, '两入口 artifact review_status 一致');
     assert.equal(a?.status, b?.status, '两入口 artifact status 一致');
-
-    // **核心断言 2（Store.todos step 序列一致）**：两入口同输入 → CEO 在状态地图上
-    // 走同样的 step 推进序列（spec T3 §3.1 字面「Store.todos step 序列一致」）。
-    // 因 review step 的推进由 transitionArticle 的审核链决定（同触发器 → 同 review_status
-    // 转换），两入口产出的 step 推进序列**结构上完全相同**——以下数组是两入口共享的
-    // 推进序列断言（同长度、同 step 顺序、同 review_status 跳转）。
-    const expectedStepSequence = [
-      {step: 'review', fromReview: 'pending', toReview: 'claim_reviewed'},
-      {step: 'review', fromReview: 'claim_reviewed', toReview: 'geo_reviewed'},
-      {step: 'review', fromReview: 'geo_reviewed', toReview: 'approved'},
-    ];
-    assert.equal(
-      reviewSeq.length,
-      expectedStepSequence.length,
-      '两入口审核链 step 数应一致（spec「Store.todos step 序列一致」）',
-    );
-    // 逐 step 顺序匹配——锁「同输入 → 同序列」
-    for (let i = 0; i < expectedStepSequence.length; i++) {
-      assert.equal(
-        reviewSeq[i]?.to,
-        expectedStepSequence[i]?.toReview,
-        `step[${i}] review_status 跳转匹配（${expectedStepSequence[i]?.fromReview} → ${expectedStepSequence[i]?.toReview}）`,
-      );
-    }
   });
+
+  // **核心断言 2（Store.todos step 序列一致）— 占位（#186 AC partial）**：
+  // spec T3 §3.1 字面「Store.todos step 序列一致」要求两入口同输入 → CEO 在状态地图
+  // 上走同样的 step 推进序列。上方 it 只锁了 transitionArticle 审核链对 origin 无感
+  // （核心断言 1），**未真调 ProjectStore.getTodos 读取并比较两入口的 todo 序列**。
+  //
+  // 真断言需要：跑两入口 v2 runtime（mock model）→ 各自 ProjectStore.getTodos →
+  // deep-equal step 序列。当前测试基建（makeMemoryDb + transitionArticle 直调）
+  // 不覆盖 ProjectStore 写路径，填肉留 Phase C/D（v2 runtime 测试 seam 更成熟后）。
+  //
+  // 历史：B6 code review 两轴独立命中此处原为 tautology（比较 reviewSeq 与从其派生的
+  // expectedStepSequence，永不失败）。为不伪装 AC 已满足，降级为诚实占位。
+  it.todo('两入口同输入 → ProjectStore.getTodos step 序列 deep-equal 一致（待 Phase C/D 填真断言）');
 
   it('preamble 渲染两入口 task 不区分 origin（origin-blind 收口断言）', () => {
     const {db, seedAgentTask} = makeMemoryDb();
