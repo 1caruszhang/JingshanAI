@@ -100,10 +100,10 @@ test.describe('T7 publish — mock 全链路（#130）', () => {
     // 1. seed 一个已完成的文章 artifact（避免跑完整 LLM 文章 pipeline）
     const {artifactId, title} = await seedArticleArtifact(execDb, projectId);
 
-    // 2. 聊天框触发发布意图 → CEO 路由 publish-agent → publish_plan interrupt
-    //    用 intent_router Tier-1 关键词「准备发布」（skillRoutes.ts publish.plan
-    //    keywords 之一），避免依赖 Tier-2 LLM 语义匹配（DeepSeek 偶发空响应）。
-    //    显式带 artifactId + channelType=chaojimeijie，让 CEO 透传给 publish-agent
+    // 2. 聊天框触发发布意图 → CEO 自主路由 publish-agent → publish_plan interrupt
+    //    #165/T4：原 intent_router 关键词路由已删除，CEO 通过 deepagents 原生
+    //    task 工具 + 子 agent description 自主调度。「准备发布」自然语言 +
+    //    显式 artifactId + channelType=chaojimeijie，让 CEO 透传给 publish-agent
     //    的 publish_plan 工具调用（publish_plan schema 要 artifactId + channels）。
     await openChatAndSend(
       page,
@@ -145,9 +145,10 @@ test.describe('T7 publish — mock 全链路（#130）', () => {
       '成都汽车音响改装店排行榜（legacy 测试稿）',
     );
 
-    // 触发一个非 chaojimeijie 渠道的发布（website）。CEO 路由 publish-agent，
+    // 触发一个非 chaojimeijie 渠道的发布（website）。CEO 自主路由 publish-agent，
     // channelType=website 不命中 publisherRegistry → 走 legacy 路径。
-    // 用「准备发布」关键词命中 intent_router Tier-1，显式带 artifactId。
+    // #165/T4：原 intent_router 关键词路由已删除；CEO 通过子 agent description 自主调度。
+    // 「准备发布」自然语言 + 显式 artifactId。
     await openChatAndSend(
       page,
       `准备发布：把文章 artifact_id=${artifactId}（${title}）发布到网站渠道（channelType=website, platform=website, URL=http://example.com）`,

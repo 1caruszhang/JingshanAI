@@ -16,7 +16,7 @@ recovery/retry/reaper 三层兜底。
   DeepAgents SubAgent specs，CEO 通过 task 工具派发。
 - **`contextManager.ts`** — 对话上下文装配 + memory preamble + 摘要触发。
 - **`skillRegistry.ts` / `skillLlm.ts`** — skill 加载 + LLM 调用共享。
-- **`intentRouter.ts`** — CEO 意图分流工具（article/qa/query）。
+- **`ceoTools.ts`** — CEO 直接工具集（8 个只读查询/CRUD 工具，#165/T4 起不再含 intent_router）。
 
 ### #124/T4 Recovery/Retry/Reaper 三层分工
 

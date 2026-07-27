@@ -50,9 +50,9 @@ interface ChatInterfaceProps {
 
 // GEOFlow 收敛（Phase C.4b）：聊天框 article 意图分类。
 //
-// 纯关键词/正则，零 LLM 依赖（与 electron/services/chat/lightIntentRouter.ts 同步，
-// 前端不能直接 import electron 服务，这里内联一份精简版——只识别 article 意图，
-// 不处理 query/qa，那两档仍走原 agentTask:run CEO runtime）。
+// 纯关键词/正则，零 LLM 依赖（前端不能直接 import electron 服务，这里内联一份
+// 精简版——只识别 article 意图，不处理 query/qa，那两档仍走原 agentTask:run
+// CEO runtime）。
 //
 // 命中 article 意图 → 调 pipeline:run（确定性 pipeline，快且无 agentic 循环开销）。
 // 命中但 articleType 解析不出 → 返回 clarificationPrompt，调用方反问用户。
@@ -341,8 +341,8 @@ export default function ChatInterface({
       }
 
       // #88: 走 CEO Agent Runtime（agentTask:run），替代 Assistant Runtime 流式路径。
-      // CEO runtime 用 DeepSeek + intent_router + 子 agent 编排，最终回复 token 级流式
-      // 推到 renderer（reply_delta 事件），中间推理分离到 thinkingTexts 折叠区。
+      // CEO runtime 用 DeepSeek + deepagents 原生 task 工具 + 子 agent 编排，最终回复
+      // token 级流式推到 renderer（reply_delta 事件），中间推理分离到 thinkingTexts 折叠区。
       // AgentTaskProgress 组件订阅 agentTask:event 并负责全部渲染（进度/流式回复/HITL）。
       // #91: 提取文件内容，随 agentTaskApi.run 一起发送到 Agent Runtime，
       // 最终以 multipart content blocks 格式拼入 HumanMessage。

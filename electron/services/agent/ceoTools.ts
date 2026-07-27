@@ -3,24 +3,21 @@
  *
  * CEO Agent 专用 LangChain 工具集（#76）。
  *
- * 6 个只读查询/路由工具，全部通过 LangChain `tool()` 注册，供 CEO DeepAgent 使用。
+ * 5 个只读查询工具，全部通过 LangChain `tool()` 注册，供 CEO DeepAgent 使用。
  * CEO 不持有任何 skill 执行工具（fact_extract、article_generate 等）——
  * 这些一律在 #78+ 通过子 agent 派发。
+ *
+ * #165/T4: 原 `intent_router` 工具已删除——拥抱 deepagents 原生意图识别
+ * （task 工具 + subagent description + LLM 自主调度），不再做二次路由决策。
+ * 本文件的 5 个工具 + geoAgentFactory.ts 的 3 个（answer_user/project_list/
+ * project_create）= CEO 8 个直接工具；条件注入 kb_search 后为 9 个。
  */
 
 import {tool} from '@langchain/core/tools';
 import {z} from 'zod';
 import {getDb} from '../../db/connection.ts';
-import {route} from './intentRouter.ts';
-import type {RouteResult} from './intentRouter.ts';
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────
-
-const intentRouterInputSchema = z.object({
-  userMessage: z.string().min(1).describe('用户原始消息'),
-  projectId: z.number().int().positive().optional().describe('当前项目 ID'),
-  projectDomain: z.string().optional().describe('当前项目 domain（如 saas、local_service、ecommerce）'),
-});
 
 const projectDetailInputSchema = z.object({
   projectId: z.number().int().positive().describe('项目 ID'),
@@ -49,42 +46,6 @@ const taskHistoryInputSchema = z.object({
 });
 
 // ── Tool definitions ──────────────────────────────────────────────────────────
-
-/**
- * `intent_router` 工具 — 封装 `intentRouter.route()` 为 LangChain tool。
- *
- * CEO 在收到用户消息后首先调用此工具，获取路由结果后决策：
- * - skill → "能力升级中"（#78+ 子 agent 上线后改派发）
- * - blocked → 告知用户原因
- * - clarify → 列出候选意图请用户确认
- * - fallback → 执行状态诊断
- */
-export const intentRouterTool = tool(
-  async ({userMessage, projectId, projectDomain}) => {
-    const result: RouteResult = await route(userMessage, {
-      projectId,
-      projectDomain: projectDomain ?? null,
-    });
-    return JSON.stringify(result, null, 2);
-  },
-  {
-    name: 'intent_router',
-    description: `分析用户消息意图，映射到对应的 skill 或返回路由建议。
-
-返回类型：
-- skill: {type:"skill", skillName, kind, confidence, migrated, articleType?} — 命中具体 skill
-  · 文章生成 route（ranking/news/review/consultation）会带 articleType 字段；CEO 拿到后
-    通过 task(content-agent, description="... articleType=xxx ...") 派发，ContentAgent 据
-    description 里的 articleType 调 commit_article({projectId, articleType})。
-  · 其余 skill 不带 articleType（如 title-generation / service / pause）。
-- blocked: {type:"blocked", skillName, reason} — 前置条件不满足
-- clarify: {type:"clarify", candidates: [{intent, confidence}]} — 意图模糊
-- fallback: {type:"fallback", mode:"status_diagnosis"} — 无匹配
-
-内部使用短语匹配（快路径）+ 语义匹配（LLM）两级路由，precondition 门在路由层生效。`,
-    schema: intentRouterInputSchema,
-  },
-);
 
 /**
  * `project_detail` 工具 — 查看项目概览状态。

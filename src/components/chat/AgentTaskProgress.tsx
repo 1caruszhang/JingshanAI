@@ -77,6 +77,8 @@ function progressReducer(state: ProgressState, action: ProgressAction): Progress
 
   switch (event.type) {
     case 'plan_created':
+      // #165/T4: 原 intent_router 触发器已删除；plan_created 现为预留事件
+      // （write_todos 中间件若接入则触发）。保留 reducer 分支维持状态机完整。
       return {
         ...state,
         phase: 'executing',
@@ -89,7 +91,7 @@ function progressReducer(state: ProgressState, action: ProgressAction): Progress
           ...state.steps,
           {
             subagent: 'ceo',
-            tool: 'intent_router',
+            tool: 'write_todos',
             status: 'completed',
           },
         ],

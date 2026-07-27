@@ -5,7 +5,7 @@
  * 实时推送到 Renderer，替代传统的 SQLite 轮询方案。
  *
  * 事件类型：
- *   plan_created         — intent_router 识别出用户意图
+ *   plan_created         — deepagents write_todos 写入计划（预留，由 write_todos 中间件接入）
  *   subagent_dispatched  — task 工具派发子 agent
  *   subagent_step        — 子 agent 内部工具调用（预留，子 agent 可接入）
  *   subagent_completed   — 子 agent 返回结果
@@ -13,6 +13,9 @@
  *   completed            — 任务完成（含最终回复）
  *   interrupted          — HITL 中断等待用户审批
  *   error                — 任务失败
+ *
+ * #165/T4: 原 intent_router 分支已删除——CEO 不再二次路由，意图识别由
+ * deepagents 原生 task 工具 + 子 agent description 自主完成。
  */
 
 import type {BrowserWindow} from 'electron';
@@ -29,7 +32,6 @@ export interface CeoEventMiddlewareOptions {
  * 不在名单内的工具调用不产生事件（减少噪音）。
  */
 const EVENT_TOOLS = new Set([
-  'intent_router',
   'task',
   'project_detail',
   'fact_list',
@@ -72,14 +74,7 @@ export function createCeoEventMiddleware(options: CeoEventMiddlewareOptions) {
       const toolName = request.toolCall.name;
 
       // --- 根据工具名判断事件类型 ---
-      if (toolName === 'intent_router') {
-        emit('plan_created', {
-          plan: {
-            intent: (request.toolCall.args as Record<string, unknown>)?.user_intent as string,
-            skill: (request.toolCall.args as Record<string, unknown>)?.skill as string,
-          },
-        });
-      } else if (toolName === 'task') {
+      if (toolName === 'task') {
         const args = request.toolCall.args as Record<string, unknown>;
         const subagentType = args?.subagent_type as string;
         const desc = args?.description as string;

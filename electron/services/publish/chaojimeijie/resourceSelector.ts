@@ -1,7 +1,7 @@
 /**
  * resourceSelector.ts — 超级媒介资源选择器（硬筛 + LLM 判断）（T7 / #130）。
  *
- * 三层策略（复刻 intentRouter.ts 的 hard-rule + LLM-judge 模式）：
+ * 三层策略（hard-rule + LLM-judge 模式）：
  *
  *   1. 硬筛（hard filter）：status=2(已通过) && record_situation=2(百度包收录)
  *      && price <= maxPrice（AUTO_PUBLISH_MAX_PRICE）。硬筛不通过的资源不进 LLM。
@@ -13,7 +13,8 @@
  *      confidence >= 0.5 且 resourceId 在候选集 → 采用；否则回退 price ASC 第一名。
  *      LLM 调用失败/非 JSON/低置信度一律回退，永不抛错（保证发布主流程不中断）。
  *
- * 设计权威：用户决策（"行业/收录等规则 + llm 判断"）；intentRouter.ts 是三层模式范本。
+ * 设计权威：用户决策（"行业/收录等规则 + llm 判断"）。
+ * #165/T4：原 intentRouter.ts 已删除，此处保留三层 hard-rule + LLM-judge 模式。
  */
 
 import {safeParseJson} from '../../../prompts/jsonUtils.ts';
@@ -33,7 +34,7 @@ export interface SelectionContext {
   channelTypes?: number[];
 }
 
-/** ChatFn 注入 seam（对齐 intentRouter.ChatFn 形状；测试注入 mock）。 */
+/** ChatFn 注入 seam（测试注入 mock）。 */
 export type ChatFn = (
   role: 'chat',
   messages: {role: 'system' | 'user'; content: string}[],

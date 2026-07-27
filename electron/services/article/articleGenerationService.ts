@@ -202,9 +202,9 @@ export async function generateRankingArticleEntry(
   // 本函数保留为薄封装（向后兼容现有调用方），内部直接委托 pipeline。
   // 失败分支（pipeline_error → failed）由 pipeline 自身的 safeTransition 处理。
   //
-  // 注：CEO/runtime 路径（intent_router 命中 migrated:true 的 ranking）仍走
-  // runMdDrivenSkill tool_call 循环，其退役归 T2（#122）——T3a resolution 明确
-  // T3c 只保证 IPC 路径。
+  // 注（#165/T4）：CEO/runtime 路径的意图识别已改为 deepagents 原生（task 工具 +
+  // subagent description），原 intent_router 二次路由已删除。IPC 路径与 agent 路径
+  // 收敛到同一个 executeArticlePipeline（T2 双路径收敛，ADR-0001）。
   return executeArticlePipeline({
     projectId: input.projectId,
     articleType: 'ranking',

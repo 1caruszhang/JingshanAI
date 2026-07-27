@@ -7,7 +7,7 @@
  * `agentTask:run` IPC 入口 → CEO DeepAgent（真实模型 + 只读工具 + 子 agent）→ 结果返回。
  *
  * CEO 负责：
- *   1. 调用 intent_router 识别用户意图
+ *   1. 通过原生 task 工具 + 子 agent description 自主调度（#165/T4：原 intent_router 已删除）
  *   2. skill 意图 → 通过 task 工具派发对应子 agent
  *   3. 简单 QA / 查询 → 直接用只读工具回答
  *   4. 子 agent 内部 interrupt → HITL 桥 → 等待用户在 UI 审批 → resume
@@ -24,6 +24,11 @@
  * stream 循环直接消费 ChatModelStreamEvent，仅 content-block-delta + text-delta 立即 emit，
  * 首 token 延迟从"整条消息生成完"降到"第一个 text token"。
  * 中间推理（reasoning-delta）/ tool_call 参数（block-delta）不 emit，避免推理泄漏到主回复。
+ *
+ * #165/T4：拥抱 deepagents 原生——删除 intent_router 二次路由簇 + 排除 7 个默认
+ * 文件系统工具（ls/read_file/write_file/edit_file/glob/grep/execute），CEO 工具集
+ * 瘦身到 9 个（8 个 CEO 工具 + 条件 kb_search）。多步任务改用原生 write_todos 工具
+ * 自主规划，不再自定义 plan/todo 软约定。
  */
 
 import {z} from 'zod';
@@ -50,7 +55,6 @@ import {
   createProjectCreateTool,
 } from './geoAgentFactory.ts';
 import {
-  intentRouterTool,
   projectDetailTool,
   factListTool,
   articleListTool,
@@ -101,6 +105,12 @@ export type DeepAgentFactory = (params: {
   subagents?: unknown;
   middleware?: unknown;
   contextSchema?: unknown;
+  /**
+   * #165/T4: deepagents 工具排除名单——传给 `createDeepAgent({excludedTools})`。
+   * 测试断言引用相等性时通过此 seam 录制。生产代码传入 7 个文件系统工具名，
+   * 让 CEO 工具集瘦身（工作记忆是 SQLite 不是文件，文件工具冗余）。
+   */
+  excludedTools?: unknown;
 }) => DeepAgent;
 
 /**
@@ -215,7 +225,7 @@ export interface RunDeepAgentTaskOptions {
  * 当前阶段：
  *   - model：createAgentModel() → ChatOpenAI（DeepSeek API）
  *   - systemPrompt：soul + rule + CEO AGENT.md body
- *   - tools：10 个 CEO 直接工具（只读查询 + project_create + intent_router）
+ *   - tools：8 个 CEO 直接工具（只读查询 + project_create），#165/T4 起不再含 intent_router
  *   - subagents：KnowledgeAgent（#78）+ 后续更多（#80+）
  *   - checkpointer：SqliteSaver（#77，checkpoint 落 nai-agent.db）
  *   - interrupt：捕获 GraphInterrupt，存 interrupt_data_json，实时推送 Renderer 审批卡片
@@ -285,8 +295,9 @@ export async function runDeepAgentTask(
     console.log(`[geoAgentDeepAgentRuntime] task ${taskId} system prompt loaded (${systemPrompt.length} chars)`);
 
     // 4. 组装 CEO 工具集（只读查询 + project_create，通过 task 工具派发子 agent）
+    //    #165/T4: intentRouterTool 已移除——拥抱 deepagents 原生意图识别
+    //    （task 工具 + subagent description + LLM 自主调度）。
     const tools: any[] = [
-      intentRouterTool,
       createAnswerUserTool(model),
       createProjectListTool(),
       createProjectCreateTool(),
@@ -327,6 +338,11 @@ export async function runDeepAgentTask(
     // #161/T0: deepAgentFactory seam——默认走真实 createDeepAgent，测试注入
     // recording fake 验证 model 透传。其余参数（tools/subagents/checkpointer/
     // middleware）在测试场景下因 fake factory 短路而不会被消费。
+    //
+    // #165/T4: excludedTools 排除 deepagents 默认注入的 7 个文件系统工具
+    // （ls/read_file/write_file/edit_file/glob/grep/execute）。本项目工作记忆
+    // 是 SQLite 不是文件，文件工具对 CEO 是冗余。task + write_todos + 子 agent
+    // description 自主调度仍可用（write_todos 不在排除名单内）。
     const agent: DeepAgent = deepAgentFactory({
       name: 'ceo-agent',
       model,
@@ -339,6 +355,15 @@ export async function runDeepAgentTask(
         taskId: z.number(),
         projectId: z.number().optional(),
       }),
+      excludedTools: [
+        'ls',
+        'read_file',
+        'write_file',
+        'edit_file',
+        'glob',
+        'grep',
+        'execute',
+      ],
     });
 
     // 7. 流式执行（#88: streamEvents v3 + #164/T2: 真 token 流式）
@@ -347,7 +372,8 @@ export async function runDeepAgentTask(
     //      仅 content-block-delta + delta.type === 'text-delta' 立即 emit
     //    - reasoning-delta / tool_call blocks / usage 等不 emit（推理与 tool 参数不泄漏到主回复）
     //    - 不再 await msg.output 整体等待——首字延迟从"整条消息"降到"第一个 text token"
-    //    - middleware wrapToolCall 照常 emit plan_created/subagent_dispatched/aggregating
+    //    - middleware wrapToolCall emit subagent_dispatched/aggregating
+    //      （#165/T4：原 plan_created 由 intent_router 触发，已随路由簇删除而废弃）
     //    - completed 事件由第 13 步统一 emit（携带事后提取的 finalReply + thinkingTexts）
     //
     //    #88: contextSchema 校验需要 config.context（非 configurable），

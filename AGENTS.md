@@ -74,7 +74,7 @@ Electron Main (electron/)
 │   ├── migrations.ts
 │   └── schema/*.sql # 版本化迁移
 ├── services/        # 主进程业务逻辑
-│   ├── agent/       # Agent-first Task Runtime（geoAgentRuntime、allowedActionPolicy 等）
+│   ├── agent/       # Agent-first Task Runtime（geoAgentDeepAgentRuntime、taskStateManager 等）
 │   ├── assistant/   # Assistant Runtime（流式对话、工具审批、队列）
 │   ├── models/      # 模型路由与客户端（DeepSeek、豆包）
 │   ├── ragService.ts
@@ -104,7 +104,7 @@ Electron Main (electron/)
 入口 A（聊天框 agent）                  入口 B（Dashboard IPC 按钮）
   │                                       │
   │ CEO 识别文章意图                        │ article:generateRanking
-  │ intentRouter 透传 articleType           │ （handler → generateRankingArticleEntry）
+  │ description 透传 articleType             │ （handler → generateRankingArticleEntry）
   │ task(content-agent, description)        │
   │   └→ ContentAgent.commit_article        │
   │       ({projectId, articleType})        │

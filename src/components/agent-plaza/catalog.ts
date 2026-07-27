@@ -86,7 +86,6 @@ export const AGENTS: AgentCatalogEntry[] = [
       'article_list',
       'knowledge_list',
       'task_history',
-      'intent_router',
       'task',
     ],
     skills: [], // CEO 不持有 skill，全部派发

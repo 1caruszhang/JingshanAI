@@ -701,6 +701,8 @@ export interface InterruptDecision {
 }
 
 // #81: CEO event stream types — pushed from main process to renderer via agentTask:event
+// #165/T4: 'plan_created' 当前无发射点（原 intent_router 触发器已删除）；
+// 预留给未来 write_todos 中间件接入时复用。reducer 保留防御性分支。
 export type CeoEventType =
   | 'plan_created'
   | 'subagent_dispatched'
