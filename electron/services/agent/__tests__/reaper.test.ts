@@ -3,12 +3,13 @@
  *
  * #124/T4: reaper 兜底回收测试。
  *
- * 测试策略：注入 mock db（内存 task + artifact + meta 行）+ 注入 mock redispatch
- * （避免真跑 executeArticlePipeline）。覆盖：
+ * 测试策略：注入 mock db（内存 task + artifact + meta 行）。覆盖：
  *   - scanStuckTasks 阈值判定（heartbeat < cutoff / NULL fallback updated_at / 活跃态过滤）
- *   - reapTask 按 origin 分流（IPC 自动重派 / IPC 预算耗尽 / agent 标 failed / input 不可重建降级）
+ *   - reapTask 按 origin 分流（agent 标 failed / input 不可重建降级）
  *   - runReaperPass 汇总 + 单 task 失败不阻断
- *   - rebuildPipelineInput 从 meta 重建（ranking/support 路径）
+ *
+ * #185 / Phase B5：rebuildPipelineInput + redispatchIpcTask 已退役（pipeline 删除），
+ * 对应测试用例已删除。reaper 主体逻辑（scan + reap + origin 分流）不变。
  */
 
 import {describe, it} from 'node:test';
@@ -17,7 +18,6 @@ import {
   scanStuckTasks,
   reapTask,
   runReaperPass,
-  rebuildPipelineInput,
   HEARTBEAT_STUCK_THRESHOLD_MS,
 } from '../reaper.ts';
 
@@ -382,57 +382,11 @@ describe('reapTask — origin 分流', () => {
   });
 });
 
-// ── rebuildPipelineInput ────────────────────────────────────────────────────
-
-describe('rebuildPipelineInput — 从 meta 重建', () => {
-  it('strategy=ranking_article → articleType=ranking', () => {
-    const db = makeDb({
-      tasks: [{id: 1, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-               last_heartbeat_at: OLD, updated_at: OLD, project_id: 1, user_goal: 'g'}],
-      artifacts: [{id: 100, task_id: 1, artifact_type: 'article', project_id: 1,
-                   status: 'generating', review_status: 'pending'}],
-      metas: [{artifact_id: 100, project_id: 1, article_strategy_type: 'ranking_article',
-               support_article_type: null, target_question: 'Q'}],
-    });
-    const input = rebuildPipelineInput(1, db);
-    assert.deepEqual(input, {projectId: 1, articleType: 'ranking', targetQuestion: 'Q'});
-  });
-
-  it('strategy=support_article + supportArticleType=news → articleType=news', () => {
-    const db = makeDb({
-      tasks: [{id: 2, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-               last_heartbeat_at: OLD, updated_at: OLD, project_id: 2, user_goal: 'g'}],
-      artifacts: [{id: 200, task_id: 2, artifact_type: 'article', project_id: 2,
-                   status: 'generating', review_status: 'pending'}],
-      metas: [{artifact_id: 200, project_id: 2, article_strategy_type: 'support_article',
-               support_article_type: 'news', target_question: 'Q'}],
-    });
-    const input = rebuildPipelineInput(2, db);
-    assert.deepEqual(input, {projectId: 2, articleType: 'news', targetQuestion: 'Q'});
-  });
-
-  it('strategy=support_article 但 supportArticleType 缺 → null', () => {
-    const db = makeDb({
-      tasks: [{id: 3, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-               last_heartbeat_at: OLD, updated_at: OLD, project_id: 3, user_goal: 'g'}],
-      artifacts: [{id: 300, task_id: 3, artifact_type: 'article', project_id: 3,
-                   status: 'generating', review_status: 'pending'}],
-      metas: [{artifact_id: 300, project_id: 3, article_strategy_type: 'support_article',
-               support_article_type: null, target_question: 'Q'}],
-    });
-    const input = rebuildPipelineInput(3, db);
-    assert.equal(input, null);
-  });
-
-  it('无 artifact → null', () => {
-    const db = makeDb({
-      tasks: [{id: 4, status: 'running', origin: 'ipc', attempt_count: 0, max_retry_count: 3,
-               last_heartbeat_at: OLD, updated_at: OLD, project_id: 4, user_goal: 'g'}],
-    });
-    const input = rebuildPipelineInput(4, db);
-    assert.equal(input, null);
-  });
-});
+// ── rebuildPipelineInput（已退役）────────────────────────────────────────────
+//
+// #185 / Phase B5：rebuildPipelineInput + redispatchIpcTask 随 executeArticlePipeline
+// 退役一并删除。原 4 个子用例（strategy/support 路径重建）全部删除——被测符号
+// 已不存在。retry IPC 路径改走 agent runtime resume/fresh 重跑（handlers.ts）。
 
 // ── runReaperPass ────────────────────────────────────────────────────────────
 
