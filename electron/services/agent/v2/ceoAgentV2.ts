@@ -35,7 +35,9 @@ import {createDeepAgent} from 'deepagents';
 import type {DeepAgent} from 'deepagents';
 import {HumanMessage} from '@langchain/core/messages';
 import {Command, isGraphInterrupt} from '@langchain/langgraph';
+import type {Interrupt} from '@langchain/langgraph';
 import type {ChatOpenAI} from '@langchain/openai';
+import type {ChatModelStreamEvent} from '@langchain/core/language_models/event';
 import type {BrowserWindow} from 'electron';
 import {getDb} from '../../../db/connection.ts';
 import {getCheckpointer} from '../checkpointer.ts';
@@ -356,6 +358,40 @@ export async function runCeoAgentV2Task(
   // 修 v1 的 `task-${taskId}`——多 task 共享 thread = 状态地图单一真相源。
   const threadId = `project-${projectId}`;
 
+  /**
+   * #189/T1: HITL 中断统一处理（streamEvents throw 路径 + __interrupt__ 字段路径共用）。
+   * 写 tool_approvals 审计 + markTaskWaitingForInterrupt + 发 interrupted 事件。
+   * 定义在 try 外：catch 块的 isGraphInterrupt 分支（streamEvents 模式下的主路径）也要复用。
+   *
+   * 参数类型用 langgraph Interrupt[]：兼容 run.output.__interrupt__（{value:unknown}[]）
+   * 与 GraphInterrupt.interrupts（Interrupt[]，Interrupt 含 value 字段）两路径。
+   */
+  const handleInterrupt = (interrupts: ReadonlyArray<Interrupt>) => {
+    const interruptData = JSON.stringify(interrupts.map((i) => i.value));
+    console.log(`[ceoAgentV2] task ${taskId} interrupted (thread: ${threadId})`);
+
+    // 写 tool_approvals 审计（T3 §1.4 bug fix：tool_call_id 用 actionRequest.id）
+    for (const ir of interrupts) {
+      const irValue = ir.value as {actionRequests?: Array<{id?: string; name?: string}>} | undefined;
+      const actionRequests = irValue?.actionRequests ?? [];
+      for (const req of actionRequests) {
+        try {
+          db.prepare(
+            `INSERT INTO tool_approvals (tool_call_id, requested_by, approval_type, status, requested_at)
+             VALUES (?, 'agent', ?, 'requested', datetime('now'))`,
+          ).run(req.id ?? `task-${taskId}-${Date.now()}`, req.name ?? 'unknown');
+        } catch (auditErr) {
+          console.warn('[ceoAgentV2] failed to write tool_approvals audit:', auditErr);
+        }
+      }
+    }
+
+    markTaskWaitingForInterrupt(taskId, interruptData, db);
+    emitAgentTaskEvent(options.mainWindow, 'interrupted', taskId, {
+      interrupt: interrupts.map((i) => i.value),
+    });
+  };
+
   try {
     console.log(`[ceoAgentV2] task ${taskId} starting (project=${projectId}, thread=${threadId}, resume=${isResume})`);
 
@@ -407,40 +443,52 @@ export async function runCeoAgentV2Task(
       ? new Command({resume: options.resumeValue})
       : {messages: [new HumanMessage(userGoal)]};
 
-    // 骨架期：用 invoke 而非 streamEvents（简化——Phase B 切回 streamEvents v3 真 token 流式）。
-    // invoke 返回最终 state，含 __interrupt__ 字段（若有 HITL 中断）或最终 messages。
-    const result = (await agent.invoke(streamInput, streamConfig)) as {
+    // #189/T1: 切回 streamEvents v3（兑现 ceoAgentV2 原 Phase B 债）。
+    // 对齐 v1 geoAgentDeepAgentRuntime.ts:434-474：流式消费 ChatModelStreamEvent，
+    // 仅 content-block-delta + text-delta 立即 emit reply_delta（真 token 流式）。
+    // reasoning-delta / tool-call arg deltas 不 emit（map #188 硬约束：纯前端重组现有事件）。
+    // 流结束后从 run.output 取最终 state（含 __interrupt__ 或 messages），HITL/completed 分支不变。
+    const emitDelta = (delta: string) => {
+      if (!delta || !options.mainWindow || options.mainWindow.isDestroyed()) return;
+      try {
+        options.mainWindow.webContents.send('agentTask:event', {
+          taskId,
+          type: 'reply_delta',
+          timestamp: new Date().toISOString(),
+          data: {delta},
+        });
+      } catch {
+        // 窗口可能正在销毁中，静默忽略
+      }
+    };
+
+    console.log(`[ceoAgentV2] task ${taskId} calling streamEvents v3...`);
+    const run = await agent.streamEvents(streamInput, streamConfig);
+
+    let msgCount = 0;
+    for await (const msg of run.messages) {
+      msgCount++;
+      let tokenCount = 0;
+      for await (const ev of msg as AsyncIterable<ChatModelStreamEvent>) {
+        if (ev.event === 'content-block-delta' && ev.delta.type === 'text-delta') {
+          emitDelta(ev.delta.text);
+          tokenCount++;
+        }
+      }
+      console.log(`[ceoAgentV2] task ${taskId} message #${msgCount} streamed ${tokenCount} text tokens`);
+    }
+
+    // 流结束，取最终 state（与 v1 同形：messages + __interrupt__）
+    const result = (await run.output) as {
       messages?: unknown[];
       __interrupt__?: Array<{value: unknown}>;
     };
 
     // 8. 分支：HITL 中断 vs 正常完成
+    // #189/T1: streamEvents 模式下 HITL 中断可能从 result.__interrupt__（invoke 风格残留）
+    // 或 catch 块的 isGraphInterrupt throw 到达。两路径共用 handleInterrupt。
     if (result.__interrupt__ && result.__interrupt__.length > 0) {
-      const interrupts = result.__interrupt__;
-      const interruptData = JSON.stringify(interrupts.map((i) => i.value));
-
-      console.log(`[ceoAgentV2] task ${taskId} interrupted (thread: ${threadId})`);
-
-      // 写 tool_approvals 审计（对齐 v1，但修 T3 §1.4 bug：tool_call_id 用 actionRequest.id）
-      for (const ir of interrupts) {
-        const irValue = ir.value as {actionRequests?: Array<{id?: string; name?: string}>} | undefined;
-        const actionRequests = irValue?.actionRequests ?? [];
-        for (const req of actionRequests) {
-          try {
-            db.prepare(
-              `INSERT INTO tool_approvals (tool_call_id, requested_by, approval_type, status, requested_at)
-               VALUES (?, 'agent', ?, 'requested', datetime('now'))`,
-            ).run(req.id ?? `task-${taskId}-${Date.now()}`, req.name ?? 'unknown');
-          } catch (auditErr) {
-            console.warn('[ceoAgentV2] failed to write tool_approvals audit:', auditErr);
-          }
-        }
-      }
-
-      markTaskWaitingForInterrupt(taskId, interruptData, db);
-      emitAgentTaskEvent(options.mainWindow, 'interrupted', taskId, {
-        interrupt: interrupts.map((i) => i.value),
-      });
+      handleInterrupt(result.__interrupt__);
     } else {
       // 正常完成——走 transitionTask（code-review fix #1：单一状态机入口）
       transitionTask(taskId, 'completed', {trigger: 'ceo_v2_completed'}, db);
@@ -449,11 +497,11 @@ export async function runCeoAgentV2Task(
     }
   } catch (error) {
     if (isGraphInterrupt(error)) {
-      // invoke 模式下 interrupt 通常走 __interrupt__ 字段而非 throw，但兼容 throw 路径。
+      // #189/T1: streamEvents 模式下 interrupt 走 throw 路径（v1 geoAgentDeepAgentRuntime.ts:658 同款）。
+      // invoke 时代这段是死代码（interrupt 走 __interrupt__ 字段），切 streamEvents 后成为主路径——
+      // 复用 handleInterrupt 补齐 tool_approvals 审计 + interrupted 事件（否则前端审批卡片不出现）。
       const interrupts = (error as import('@langchain/langgraph').GraphInterrupt).interrupts;
-      const interruptData = JSON.stringify(interrupts.map((i) => i.value));
-      console.log(`[ceoAgentV2] task ${taskId} interrupted via throw (thread: ${threadId})`);
-      markTaskWaitingForInterrupt(taskId, interruptData, db);
+      handleInterrupt(interrupts);
     } else {
       console.error(`[ceoAgentV2] task ${taskId} FAILED:`, error);
       // safeTransitionTask：catch 块里不能让状态机二次抛错掩盖原始 error。
