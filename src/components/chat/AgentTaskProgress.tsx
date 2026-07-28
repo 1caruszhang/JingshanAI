@@ -17,6 +17,7 @@ import {agentTaskApi} from '@/lib/electron-api';
 import type {AgentTask, CeoEvent} from '@/types/domain';
 import {CheckCircle2, Circle, Loader2, XCircle, Brain, ChevronDown} from 'lucide-react';
 import {Badge} from '@/components/ui/badge';
+import {MessageResponse} from '@/components/ai-elements/message';
 import InterruptApprovalCard from './InterruptApprovalCard';
 
 // ─── Subagent 状态 ───────────────────────────────────────────────────────────
@@ -463,20 +464,21 @@ export default function AgentTaskProgress({taskId, onDone, onCompleted}: AgentTa
     <div className="w-full max-w-3xl mx-auto space-y-3">
       {/* ── 主视觉：CEO 结果（已完成且无 onCompleted 回调时显示） ── */}
       {/* #88: 有 onCompleted 时主回复由 ChatInterface 消息流接管，避免重复 */}
+      {/* #190/T2: 走 MessageResponse（Streamdown），与持久化消息同渲染管线，消除 parity 断层 */}
       {state.phase === 'completed' && state.ceoOutput && !onCompleted && (
         <div className="prose prose-sm dark:prose-invert max-w-none p-4 rounded-lg border bg-card">
-          <div className="whitespace-pre-wrap text-sm text-foreground">
-            {state.ceoOutput}
-          </div>
+          <MessageResponse>{state.ceoOutput}</MessageResponse>
         </div>
       )}
 
       {/* ── 流式渐进回复（reply_delta 逐 token 累积，replying 阶段显示） ── */}
+      {/* #190/T2: Streamdown 原生支持流式（parseIncompleteMarkdown 处理半个代码块/未闭合表格，
+          isAnimating 驱动逐块淡入）。与 completed 共用 MessageResponse，parity 一致。 */}
       {state.phase === 'replying' && state.streamingReply && (
         <div className="prose prose-sm dark:prose-invert max-w-none p-4 rounded-lg border bg-card">
-          <div className="whitespace-pre-wrap text-sm text-foreground">
+          <MessageResponse isAnimating parseIncompleteMarkdown>
             {state.streamingReply}
-          </div>
+          </MessageResponse>
         </div>
       )}
 
