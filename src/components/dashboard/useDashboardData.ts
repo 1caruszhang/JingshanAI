@@ -51,6 +51,11 @@ export interface StatCardItem {
   trend?: 'up' | 'down';
   /** #115: optional click handler — present => card renders as a clickable button opening a StatListSheet. */
   onClick?: () => void;
+  /**
+   * #193/T5: optional右上角角标（待办徽标），用于"生成任务"卡片显示 waiting_user_input 计数。
+   * count<=0 时卡片不渲染角标。tone 控制颜色语义（amber=待审批/告警）。
+   */
+  badge?: {count: number; tone?: 'amber' | 'primary'};
 }
 
 function countWords(text: string | null): number {

@@ -75,6 +75,17 @@ export default function StatCards({ stats, loading }: StatCardsProps) {
                 )}
               />
             )}
+            {/* #193/T5: 待审批角标——waiting_user_input 计数，放右上 ChevronRight 左侧避开 */}
+            {s.badge && s.badge.count > 0 && (
+              <span
+                className={cn(
+                  'absolute top-3 right-9 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white rounded-full',
+                  s.badge.tone === 'primary' ? 'bg-primary' : 'bg-amber-500',
+                )}
+              >
+                {s.badge.count}
+              </span>
+            )}
           </Tag>
         );
       })}

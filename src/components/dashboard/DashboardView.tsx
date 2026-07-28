@@ -89,6 +89,10 @@ export default function DashboardView() {
   // inside the sheet — real content arrives in #117/#118).
   // #158/T5: 已发布卡片不再开扁平 sheet，而是导航到时间轴结果视图
   // （distributionResults），带 projectId 参数供历史回看该项目所有发布记录。
+  // #193/T5: 待审批计数——waiting_user_input 任务数，注入 tasks stat 卡片角标。
+  // 提前算（statsWithClick 在下方用到）；tasks 来自 useDashboardData（hook 返回，已可用）。
+  const pendingCount = tasks.filter((tk) => tk.status === 'waiting_user_input').length;
+
   const statsWithClick = loading
     ? stats
     : stats.map((s, i) => {
@@ -101,6 +105,14 @@ export default function DashboardView() {
               navigateTo('distributionResults', {
                 ...(currentProject ? {projectId: currentProject.id} : {}),
               }),
+          };
+        }
+        // #193/T5: tasks 卡片注入待审批角标（waiting_user_input 计数）
+        if (key === 'tasks' && pendingCount > 0) {
+          return {
+            ...s,
+            onClick: () => setOpenSheet(key),
+            badge: {count: pendingCount, tone: 'amber' as const},
           };
         }
         return {...s, onClick: () => setOpenSheet(key)};
@@ -139,16 +151,29 @@ export default function DashboardView() {
     };
   });
 
-  // #118: 3 read-only sheets for current-project cards. Items deliberately
-  // omit onClick so StatListSheet renders them as plain <div> rows (no
-  // chevron, no navigation). currentProject=null beats the per-card =0 check.
+  // #193/T5: tasks sheet 行加 onClick → navigateTo('aiAgent',{taskId,sessionId})，
+  // 复用 ChatInterface.tsx 已 watch viewParams.taskId 的 AgentTaskProgress。
+  // waiting_user_input 任务行的 trailing badge 用 amber 色突出（其余 secondary）。
+  // 单向只读：不在此审批，审批仍走 chat 的 InterruptApprovalCard（不翻 #187 单入口）。
   const taskItems: StatListItem[] = tasks.map((task) => {
     const label = taskStatusLabel(task.status, t);
+    const isPending = task.status === 'waiting_user_input';
     return {
       id: task.id,
       primary: task.title ?? task.user_goal.slice(0, 30),
       secondary: `${formatStatDate(task.created_at)} · ${label}`,
-      trailing: <Badge variant="secondary">{label}</Badge>,
+      trailing: isPending ? (
+        <Badge className="bg-amber-500 text-white hover:bg-amber-500">{label}</Badge>
+      ) : (
+        <Badge variant="secondary">{label}</Badge>
+      ),
+      onClick: () => {
+        closeSheet();
+        navigateTo('aiAgent', {
+          taskId: task.id,
+          ...(task.session_id ? {sessionId: task.session_id} : {}),
+        });
+      },
     };
   });
 
