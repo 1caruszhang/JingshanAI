@@ -16,14 +16,24 @@ import {useTheme} from '@/hooks/use-theme';
 import {agentTaskApi} from '@/lib/electron-api';
 import type {AgentTask, CeoEvent} from '@/types/domain';
 import {CheckCircle2, Circle, Loader2, XCircle, Brain, ChevronDown} from 'lucide-react';
+import {Badge} from '@/components/ui/badge';
+import {MessageResponse} from '@/components/ai-elements/message';
 import InterruptApprovalCard from './InterruptApprovalCard';
 
 // ─── Subagent 状态 ───────────────────────────────────────────────────────────
 
+/**
+ * #191/T3: subagent 状态——携带 native event 已发的 summary（subagent_completed.result.summary，
+ * 500 字结果摘要，今天被 reducer 丢弃）。数据形状原生优先：runtime 发什么渲染什么。
+ */
 interface SubagentState {
   name: string;
   description?: string;
   status: 'running' | 'completed';
+  /** subagent_completed 事件回填的结果摘要（CeoEventResult.summary，原生字段） */
+  summary?: string;
+  /** subagent_completed 事件回填的产物计数（CeoEventResult.artifactCount，原生字段） */
+  artifactCount?: number;
 }
 
 interface PlanState {
@@ -32,10 +42,18 @@ interface PlanState {
   todos?: Array<{content: string; status: string}>;
 }
 
+/**
+ * #191/T3: 步骤状态——携带 native event 已发的 input/output（aggregating.step.input/output，
+ * CEO 只读工具调用的入参与产物摘要，今天被 reducer 丢弃）。
+ */
 interface StepState {
   subagent: string;
   tool: string;
   status: 'running' | 'completed' | 'failed';
+  /** aggregating 事件的 step.input（原生字段，工具调用入参） */
+  input?: unknown;
+  /** aggregating 事件的 step.output（原生字段，工具调用产物摘要，300 字） */
+  output?: unknown;
 }
 
 type UiPhase = 'planning' | 'executing' | 'aggregating' | 'replying' | 'completed' | 'failed' | 'interrupted';
@@ -124,7 +142,15 @@ function progressReducer(state: ProgressState, action: ProgressAction): Progress
       return {
         ...state,
         subagents: state.subagents.map((sa) =>
-          sa.name === saName ? {...sa, status: 'completed' as const} : sa,
+          sa.name === saName
+            ? {
+                ...sa,
+                status: 'completed' as const,
+                // #191/T3: 接住 native CeoEventResult.summary / artifactCount（今天被丢弃）
+                summary: event.data.result?.summary,
+                artifactCount: event.data.result?.artifactCount,
+              }
+            : sa,
         ),
         steps: [
           ...state.steps,
@@ -147,6 +173,9 @@ function progressReducer(state: ProgressState, action: ProgressAction): Progress
             subagent: event.data.step?.subagent ?? 'ceo',
             tool: event.data.step?.tool ?? 'query',
             status: event.data.step?.status ?? 'completed',
+            // #191/T3: 接住 native CeoEventStep.input/output（今天被丢弃）
+            input: event.data.step?.input,
+            output: event.data.step?.output,
           },
         ],
       };
@@ -197,6 +226,99 @@ function StatusDot({status}: {status: 'running' | 'completed' | 'failed'}) {
     case 'running':
       return <Loader2 className="w-3 h-3 text-primary shrink-0 animate-spin" />;
   }
+}
+
+// ─── #191/T3: 结构化卡片子组件 ───────────────────────────────────────────────
+
+/** 把任意值渲染成可读预览（string 截断 / object JSON.stringify 截断）。 */
+function previewText(value: unknown, max = 300): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') return value.length > max ? value.slice(0, max) + '…' : value;
+  try {
+    const json = JSON.stringify(value, null, 2);
+    return json.length > max ? json.slice(0, max) + '…' : json;
+  } catch {
+    return String(value).slice(0, max);
+  }
+}
+
+/** 工具调用卡片：tool badge + 状态点 + in:/out: 预览。用于 aggregating 事件。 */
+function ToolCallCard({step}: {step: StepState}) {
+  const inputPreview = previewText(step.input);
+  const outputPreview = previewText(step.output);
+  return (
+    <div className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-2 space-y-1.5">
+      <div className="flex items-center gap-2">
+        <StatusDot status={step.status} />
+        <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 font-mono">
+          {step.tool}
+        </Badge>
+        {step.subagent !== 'ceo' && (
+          <span className="text-[10px] text-muted-foreground/70">{step.subagent}</span>
+        )}
+      </div>
+      {inputPreview && (
+        <pre className="text-[10px] text-muted-foreground/80 font-mono whitespace-pre-wrap break-all leading-relaxed pl-5">
+          <span className="text-muted-foreground/50">in: </span>
+          {inputPreview}
+        </pre>
+      )}
+      {outputPreview && (
+        <pre className="text-[10px] text-foreground/70 font-mono whitespace-pre-wrap break-all leading-relaxed pl-5">
+          <span className="text-muted-foreground/50">out: </span>
+          {outputPreview}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** Subagent 卡片：name badge + 描述 + 状态点 + 结果摘要。用于 subagent 派发事件。 */
+function SubagentCard({sa}: {sa: SubagentState}) {
+  const summaryPreview = previewText(sa.summary, 500);
+  return (
+    <div className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-2 space-y-1.5">
+      <div className="flex items-center gap-2">
+        <StatusDot status={sa.status} />
+        <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4 font-mono">
+          {sa.name}
+        </Badge>
+        {sa.artifactCount !== undefined && (
+          <span className="text-[10px] text-muted-foreground/60">{sa.artifactCount} 个产物</span>
+        )}
+      </div>
+      {sa.description && (
+        <p className="text-[11px] text-muted-foreground pl-5 leading-relaxed">{sa.description}</p>
+      )}
+      {summaryPreview && (
+        <pre className="text-[10px] text-foreground/70 font-mono whitespace-pre-wrap break-all leading-relaxed pl-5">
+          <span className="text-muted-foreground/50">结果: </span>
+          {summaryPreview}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** 推理文本块：thinkingTexts 分区渲染，不再是连片灰文。completed 后才有数据。 */
+function ReasoningBlock({texts}: {texts: string[]}) {
+  if (texts.length === 0) return null;
+  return (
+    <div className="mt-2 pt-2 border-t border-border/50 space-y-1.5">
+      <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground/60 uppercase tracking-wide">
+        <Brain className="size-3" />
+        <span>推理</span>
+      </div>
+      {texts.map((text, i) => (
+        <p
+          key={`thinking-${i}`}
+          className="text-[11px] text-muted-foreground/80 leading-relaxed whitespace-pre-wrap pl-4 border-l border-border/40"
+        >
+          {text}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -342,20 +464,21 @@ export default function AgentTaskProgress({taskId, onDone, onCompleted}: AgentTa
     <div className="w-full max-w-3xl mx-auto space-y-3">
       {/* ── 主视觉：CEO 结果（已完成且无 onCompleted 回调时显示） ── */}
       {/* #88: 有 onCompleted 时主回复由 ChatInterface 消息流接管，避免重复 */}
+      {/* #190/T2: 走 MessageResponse（Streamdown），与持久化消息同渲染管线，消除 parity 断层 */}
       {state.phase === 'completed' && state.ceoOutput && !onCompleted && (
         <div className="prose prose-sm dark:prose-invert max-w-none p-4 rounded-lg border bg-card">
-          <div className="whitespace-pre-wrap text-sm text-foreground">
-            {state.ceoOutput}
-          </div>
+          <MessageResponse>{state.ceoOutput}</MessageResponse>
         </div>
       )}
 
       {/* ── 流式渐进回复（reply_delta 逐 token 累积，replying 阶段显示） ── */}
+      {/* #190/T2: Streamdown 原生支持流式（parseIncompleteMarkdown 处理半个代码块/未闭合表格，
+          isAnimating 驱动逐块淡入）。与 completed 共用 MessageResponse，parity 一致。 */}
       {state.phase === 'replying' && state.streamingReply && (
         <div className="prose prose-sm dark:prose-invert max-w-none p-4 rounded-lg border bg-card">
-          <div className="whitespace-pre-wrap text-sm text-foreground">
+          <MessageResponse isAnimating parseIncompleteMarkdown>
             {state.streamingReply}
-          </div>
+          </MessageResponse>
         </div>
       )}
 
@@ -448,56 +571,26 @@ export default function AgentTaskProgress({taskId, onDone, onCompleted}: AgentTa
                 </div>
               )}
 
-              {/* Subagent 时间线 */}
+              {/* #191/T3: Subagent 时间线——结构化卡片，携带 native summary/artifactCount */}
               {state.subagents.map((sa, i) => (
-                <div key={`${sa.name}-${i}`} className="flex items-center gap-2">
-                  <StatusDot status={sa.status} />
-                  <span className="text-muted-foreground">
-                    <span className="font-medium text-foreground/70">
-                      {sa.name}
-                    </span>
-                    {sa.description ? ` — ${sa.description}` : ''}
-                  </span>
-                </div>
+                <SubagentCard key={`${sa.name}-${i}`} sa={sa} />
               ))}
 
-              {/* 额外步骤（针对没有 subagent 的步骤） */}
+              {/* #191/T3: 额外工具调用步骤（CEO 只读工具，aggregating 事件）——结构化卡片 */}
               {state.steps
                 .filter(
                   (s) =>
                     !state.subagents.some(
-                      (sa) =>
-                        sa.name === s.subagent &&
-                        s.tool === 'task',
+                      (sa) => sa.name === s.subagent && s.tool === 'task',
                     ) && s.tool !== 'task',
                 )
-                .slice(-5) // 最多显示最近 5 条
+                .slice(-5)
                 .map((step, i) => (
-                  <div key={`step-${i}`} className="flex items-center gap-2">
-                    <StatusDot status={step.status} />
-                    <span className="text-muted-foreground">
-                      <span className="font-medium text-foreground/70">
-                        {step.subagent}
-                      </span>
-                      {' · '}
-                      {step.tool}
-                    </span>
-                  </div>
+                  <ToolCallCard key={`step-${i}`} step={step} />
                 ))}
 
-              {/* #88: 中间推理文本（规划/身份确认/工具调用后评估），小字号灰阶色 */}
-              {state.thinkingTexts.length > 0 && (
-                <div className="mt-2 pt-2 border-t border-border/50 space-y-1.5">
-                  {state.thinkingTexts.map((text, i) => (
-                    <p
-                      key={`thinking-${i}`}
-                      className="text-xs text-muted-foreground/70 leading-relaxed whitespace-pre-wrap"
-                    >
-                      {text}
-                    </p>
-                  ))}
-                </div>
-              )}
+              {/* #191/T3: 推理文本——结构化分区（ReasoningBlock） */}
+              <ReasoningBlock texts={state.thinkingTexts} />
 
               {/* 思考过程仍在进行中 */}
               {!isTerminal && (
