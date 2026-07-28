@@ -6,22 +6,32 @@
  * #79/#182: HITL bridge — 渲染中断审批卡片，用户 approve/reject/edit 后回传 IPC。
  *
  * #192/T4 重构（map #188 硬约束 = 数据形状原生优先）：
- *   (a) per-item 粒度：每条 actionRequest 独立卡片、独立决策（今天全局一刀切）。
- *   (b) args 忠实渲染：按工具类型渲染 args（commit_article draft.content 走 markdown
- *       预览；execute_publish channels 走列表；select_question questionIds 走 ID 列表）。
- *   (c) edit 表单：两个允许 edit 的工具（commit_article 改 articleType+title；
- *       select_question 改 questionIds）接入按工具定制的编辑表单。
+ *   (a) per-item 粒度：每条 actionRequest 独立卡片、独立决策。
+ *   (b) args 忠实渲染：按工具类型渲染 args（commit_article draft.content 走 markdown）。
+ *   (c) edit 表单：两个允许 edit 的工具接入按工具定制的编辑表单。
+ * 不扩展 native Decision 词汇（approve/edit/reject 覆盖全部 8 工具）。
  *
- * 不扩展 native Decision 词汇（approve/edit/reject 覆盖全部 8 工具）。后端 edit 管线
- * （hitlResume.ts + Zod schema）早已就绪，本组件只补 UI。
+ * code-review Standards fix：裸 HTML → shadcn/ui 组件（Button/Input/Textarea/Select），
+ * 硬编码中文 → i18n（useTheme().t，interrupt* keys）。
  */
 
 import {useState, useMemo} from 'react';
 import {agentTaskApi} from '@/lib/electron-api';
 import type {InterruptDecisionV2} from '@/types/domain';
+import {useTheme} from '@/hooks/use-theme';
 import {ShieldAlert, CheckCircle2, XCircle, Loader2, Pencil, ChevronDown, ChevronRight} from 'lucide-react';
 import {MessageResponse} from '@/components/ai-elements/message';
 import {Badge} from '@/components/ui/badge';
+import {Button} from '@/components/ui/button';
+import {Input} from '@/components/ui/input';
+import {Textarea} from '@/components/ui/textarea';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 
 // ─── 类型 ─────────────────────────────────────────────────────────────────────
 
@@ -205,6 +215,7 @@ function GenericArgs({args}: {args: Record<string, unknown>}) {
         )}
       </ul>
       <button
+        type="button"
         onClick={() => setExpanded(!expanded)}
         className="flex items-center gap-1 text-[10px] text-muted-foreground/60 hover:text-foreground transition-colors"
       >
@@ -231,39 +242,24 @@ function previewValue(v: unknown, max = 60): string {
   }
 }
 
-// ─── edit 表单（按工具定制） ──────────────────────────────────────────────────
+// ─── edit 表单（按工具定制，shadcn 组件 + i18n） ──────────────────────────────
 
-function EditForm({
-  name,
-  args,
-  onSave,
-  onCancel,
-}: {
-  name: string;
+interface EditFormProps {
   args: Record<string, unknown>;
   onSave: (editedArgs: Record<string, unknown>) => void;
   onCancel: () => void;
-}) {
-  if (name === 'commit_article') {
-    return <CommitArticleEditForm args={args} onSave={onSave} onCancel={onCancel} />;
-  }
-  if (name === 'select_question') {
-    return <SelectQuestionEditForm args={args} onSave={onSave} onCancel={onCancel} />;
-  }
-  return <GenericEditForm args={args} onSave={onSave} onCancel={onCancel} />;
+}
+
+function EditForm({name, ...props}: {name: string} & EditFormProps) {
+  if (name === 'commit_article') return <CommitArticleEditForm {...props} />;
+  if (name === 'select_question') return <SelectQuestionEditForm {...props} />;
+  return <GenericEditForm {...props} />;
 }
 
 const ARTICLE_TYPES = ['ranking', 'news', 'review', 'consultation'] as const;
 
-function CommitArticleEditForm({
-  args,
-  onSave,
-  onCancel,
-}: {
-  args: Record<string, unknown>;
-  onSave: (editedArgs: Record<string, unknown>) => void;
-  onCancel: () => void;
-}) {
+function CommitArticleEditForm({args, onSave, onCancel}: EditFormProps) {
+  const {t} = useTheme();
   const initialType = (args.articleType as string) ?? 'ranking';
   const draft = (args.draft as {title?: string; content?: string} | undefined) ?? {};
   const [articleType, setArticleType] = useState<string>(
@@ -278,58 +274,44 @@ function CommitArticleEditForm({
   return (
     <div className="space-y-2 p-2 rounded-md border border-amber-200/60 bg-background/60">
       <div className="space-y-1">
-        <label className="text-[10px] font-medium text-muted-foreground">文章类型</label>
-        <select
-          value={articleType}
-          onChange={(e) => setArticleType(e.target.value)}
-          className="w-full text-xs rounded-md border border-border bg-background px-2 py-1"
-        >
-          {ARTICLE_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
+        <label className="text-[10px] font-medium text-muted-foreground">{t.interruptArticleType}</label>
+        <Select value={articleType} onValueChange={setArticleType}>
+          <SelectTrigger className="w-full h-8 text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {ARTICLE_TYPES.map((tp) => (
+              <SelectItem key={tp} value={tp}>
+                {tp}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
       <div className="space-y-1">
-        <label className="text-[10px] font-medium text-muted-foreground">标题</label>
-        <input
+        <label className="text-[10px] font-medium text-muted-foreground">{t.interruptTitle}</label>
+        <Input
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          className="w-full text-xs rounded-md border border-border bg-background px-2 py-1"
+          className="h-8 text-xs"
         />
       </div>
       <div className="flex gap-2 pt-1">
-        <button
-          onClick={save}
-          className="flex-1 text-xs px-2 py-1 rounded bg-primary text-primary-foreground hover:bg-primary/90"
-        >
-          保存编辑并批准
-        </button>
-        <button
-          onClick={onCancel}
-          className="text-xs px-2 py-1 rounded border border-border hover:bg-muted"
-        >
-          取消
-        </button>
+        <Button size="sm" className="flex-1 h-7 text-xs" onClick={save}>
+          {t.interruptSaveEditApprove}
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
+          {t.interruptCancel}
+        </Button>
       </div>
-      <p className="text-[10px] text-muted-foreground/50">
-        仅暴露 articleType + 标题；正文/榜单不在此改（避免长文本误编辑）。
-      </p>
+      <p className="text-[10px] text-muted-foreground/50">{t.interruptEditHintArticle}</p>
     </div>
   );
 }
 
-function SelectQuestionEditForm({
-  args,
-  onSave,
-  onCancel,
-}: {
-  args: Record<string, unknown>;
-  onSave: (editedArgs: Record<string, unknown>) => void;
-  onCancel: () => void;
-}) {
+function SelectQuestionEditForm({args, onSave, onCancel}: EditFormProps) {
+  const {t} = useTheme();
   const initialIds = (args.questionIds as number[] | undefined) ?? [];
   const [idsText, setIdsText] = useState(initialIds.join(', '));
   const [parseError, setParseError] = useState<string | null>(null);
@@ -341,7 +323,7 @@ function SelectQuestionEditForm({
       .filter(Boolean)
       .map((s) => Number(s));
     if (parsed.length === 0 || parsed.some((n) => !Number.isInteger(n) || n <= 0)) {
-      setParseError('请输入正整数 ID，逗号或空格分隔');
+      setParseError(t.interruptQuestionIdsError);
       return;
     }
     onSave({...args, questionIds: parsed});
@@ -350,45 +332,32 @@ function SelectQuestionEditForm({
   return (
     <div className="space-y-2 p-2 rounded-md border border-amber-200/60 bg-background/60">
       <div className="space-y-1">
-        <label className="text-[10px] font-medium text-muted-foreground">问题 ID（逗号/空格分隔）</label>
-        <input
+        <label className="text-[10px] font-medium text-muted-foreground">{t.interruptQuestionIds}</label>
+        <Input
           type="text"
           value={idsText}
           onChange={(e) => {
             setIdsText(e.target.value);
             setParseError(null);
           }}
-          className="w-full text-xs rounded-md border border-border bg-background px-2 py-1 font-mono"
+          className="h-8 text-xs font-mono"
         />
       </div>
       {parseError && <p className="text-[10px] text-red-500">{parseError}</p>}
       <div className="flex gap-2 pt-1">
-        <button
-          onClick={save}
-          className="flex-1 text-xs px-2 py-1 rounded bg-primary text-primary-foreground hover:bg-primary/90"
-        >
-          保存编辑并批准
-        </button>
-        <button
-          onClick={onCancel}
-          className="text-xs px-2 py-1 rounded border border-border hover:bg-muted"
-        >
-          取消
-        </button>
+        <Button size="sm" className="flex-1 h-7 text-xs" onClick={save}>
+          {t.interruptSaveEditApprove}
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
+          {t.interruptCancel}
+        </Button>
       </div>
     </div>
   );
 }
 
-function GenericEditForm({
-  args,
-  onSave,
-  onCancel,
-}: {
-  args: Record<string, unknown>;
-  onSave: (editedArgs: Record<string, unknown>) => void;
-  onCancel: () => void;
-}) {
+function GenericEditForm({args, onSave, onCancel}: EditFormProps) {
+  const {t} = useTheme();
   const [text, setText] = useState(() => {
     try {
       return JSON.stringify(args, null, 2);
@@ -413,29 +382,23 @@ function GenericEditForm({
 
   return (
     <div className="space-y-2 p-2 rounded-md border border-amber-200/60 bg-background/60">
-      <textarea
+      <Textarea
         value={text}
         onChange={(e) => {
           setText(e.target.value);
           setParseError(null);
         }}
         rows={6}
-        className="w-full text-[11px] font-mono rounded-md border border-border bg-background px-2 py-1"
+        className="text-[11px] font-mono"
       />
       {parseError && <p className="text-[10px] text-red-500">{parseError}</p>}
       <div className="flex gap-2">
-        <button
-          onClick={save}
-          className="flex-1 text-xs px-2 py-1 rounded bg-primary text-primary-foreground hover:bg-primary/90"
-        >
-          保存编辑并批准
-        </button>
-        <button
-          onClick={onCancel}
-          className="text-xs px-2 py-1 rounded border border-border hover:bg-muted"
-        >
-          取消
-        </button>
+        <Button size="sm" className="flex-1 h-7 text-xs" onClick={save}>
+          {t.interruptSaveEditApprove}
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onCancel}>
+          {t.interruptCancel}
+        </Button>
       </div>
     </div>
   );
@@ -460,6 +423,7 @@ function ActionRequestCard({
   onSaveEdit: (index: number, editedArgs: Record<string, unknown>) => void;
   onCancelEdit: (index: number) => void;
 }) {
+  const {t} = useTheme();
   const allowEdit = item.allowedDecisions.includes('edit');
   const decided = state.decision.type !== 'undecided';
   const isApproved = state.decision.type === 'approve';
@@ -482,19 +446,19 @@ function ActionRequestCard({
         {isApproved && (
           <Badge className="text-[10px] h-4 px-1.5 bg-emerald-600">
             <CheckCircle2 className="size-2.5 mr-0.5" />
-            已批准
+            {t.interruptApproved}
           </Badge>
         )}
         {isRejected && (
           <Badge className="text-[10px] h-4 px-1.5 bg-red-600">
             <XCircle className="size-2.5 mr-0.5" />
-            已拒绝
+            {t.interruptRejected}
           </Badge>
         )}
         {state.decision.type === 'edit' && (
           <Badge className="text-[10px] h-4 px-1.5 bg-blue-600">
             <Pencil className="size-2.5 mr-0.5" />
-            编辑后批准
+            {t.interruptEditApproved}
           </Badge>
         )}
       </div>
@@ -514,28 +478,33 @@ function ActionRequestCard({
 
       {!decided && !state.editing && (
         <div className="flex flex-wrap gap-1.5 pt-1">
-          <button
+          <Button
+            size="sm"
+            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
             onClick={() => onDecision(index, 'approve')}
-            className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
           >
             <CheckCircle2 className="size-3.5" />
-            批准
-          </button>
-          <button
+            {t.interruptApprove}
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            className="h-7 text-xs"
             onClick={() => onDecision(index, 'reject')}
-            className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors"
           >
             <XCircle className="size-3.5" />
-            拒绝
-          </button>
+            {t.interruptReject}
+          </Button>
           {allowEdit && (
-            <button
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
               onClick={() => onStartEdit(index)}
-              className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md border border-border hover:bg-muted transition-colors"
             >
               <Pencil className="size-3.5" />
-              编辑参数
-            </button>
+              {t.interruptEdit}
+            </Button>
           )}
         </div>
       )}
@@ -550,6 +519,7 @@ export default function InterruptApprovalCard({
   interruptData,
   onResolved,
 }: InterruptApprovalCardProps) {
+  const {t} = useTheme();
   const [items, setItems] = useState<ItemState[]>(() =>
     interruptData
       .flatMap((value) => parseInterruptValue(value).actionRequests)
@@ -622,9 +592,7 @@ export default function InterruptApprovalCard({
     return (
       <div className="flex items-center gap-2 p-3 rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/50">
         <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-        <span className="text-sm text-emerald-700 dark:text-emerald-300">
-          已批准 — 任务继续执行中...
-        </span>
+        <span className="text-sm text-emerald-700 dark:text-emerald-300">{t.interruptApprovedHint}</span>
       </div>
     );
   }
@@ -632,23 +600,25 @@ export default function InterruptApprovalCard({
     return (
       <div className="flex items-center gap-2 p-3 rounded-lg border border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/50">
         <XCircle className="w-4 h-4 text-red-500 shrink-0" />
-        <span className="text-sm text-red-700 dark:text-red-300">已拒绝 — 工具执行被跳过</span>
+        <span className="text-sm text-red-700 dark:text-red-300">{t.interruptRejectedHint}</span>
       </div>
     );
   }
 
   const hasEditPending = items.some((it) => it.editing);
+  const editSuffix = parsedRequests.some((r) => r.allowedDecisions.includes('edit')) ? '/编辑' : '';
 
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/50 p-4 space-y-3">
       <div className="flex items-center gap-2">
         <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
         <span className="font-medium text-sm text-amber-800 dark:text-amber-200">
-          需要你的审批
+          {t.interruptNeedsApproval}
           {parsedRequests.length > 1 && (
             <span className="text-amber-600/70 dark:text-amber-400/70 font-normal">
               {' '}
-              ({parsedRequests.length} 项)
+              ({parsedRequests.length}
+              {t.interruptItemsSuffix})
             </span>
           )}
         </span>
@@ -671,31 +641,29 @@ export default function InterruptApprovalCard({
 
       {error && <p className="text-xs text-red-500">{error}</p>}
 
-      <button
-        onClick={handleSubmit}
+      <Button
+        className="w-full bg-amber-600 hover:bg-amber-700"
         disabled={!allDecided || submitStatus === 'submitting'}
-        className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-          allDecided && submitStatus !== 'submitting'
-            ? 'bg-amber-600 text-white hover:bg-amber-700'
-            : 'bg-muted text-muted-foreground cursor-not-allowed'
-        }`}
+        onClick={handleSubmit}
       >
         {submitStatus === 'submitting' ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            提交中...
+            {t.interruptSubmitting}
           </>
         ) : hasEditPending ? (
-          '请先完成编辑（保存或取消）'
+          t.interruptFinishEditFirst
         ) : allDecided ? (
-          '提交决策'
+          t.interruptSubmit
         ) : (
-          `请逐项决策（${items.filter((it) => it.decision.type !== 'undecided').length}/${items.length}）`
+          t.interruptDecideProgress
+            .replace('{done}', String(items.filter((it) => it.decision.type !== 'undecided').length))
+            .replace('{total}', String(items.length))
         )}
-      </button>
+      </Button>
 
       <p className="text-[10px] text-muted-foreground/70">
-        每项可独立批准/拒绝{parsedRequests.some((r) => r.allowedDecisions.includes('edit')) ? '/编辑' : ''}，全部决策完成后统一提交。
+        {t.interruptDecidePerItem.replace('{edit}', editSuffix)}
       </p>
     </div>
   );
