@@ -623,7 +623,7 @@ describe('runCeoAgentV2Task runtime（Phase C/D 占位）', () => {
 
 // ── Phase B3 结构契约测试（#183）──────────────────────────────────────────────
 //
-// 验证 v2 CEO runtime 的「形」：8 subagent / 20 tool / 8 HITL tool / pendingTasksContext
+// 验证 v2 CEO runtime 的「形」：8 subagent / 22 tool / 9 HITL tool / pendingTasksContext
 // 改读 Store todos。不触 LLM / DB——只断静态导出的数组长度 + 字段契约，防止后续 Phase
 // 误删 tool 或 subagent。这是 ADR-0002 约束 ②/③（SKILL.md default path + Zod 硬约束）
 // 的结构性回归保护。
@@ -675,9 +675,9 @@ describe('Phase B3 结构契约（#183）', () => {
     });
   });
 
-  describe('CEO_TOOLS_V2（20 tool，T3 §6.2 表）', () => {
-    it('长度为 20（4 读取 + 4 写入 + 2 事实/信源 + 1 问题池 + 4 文章 + 2 跨 + 3 发布）', () => {
-      assert.equal(CEO_TOOLS_V2.length, 20, '应有 20 个 tool');
+  describe('CEO_TOOLS_V2（22 tool，T3 §6.2 表 + #199 persist_claims/read_claims）', () => {
+    it('长度为 22（5 读取 + 4 写入 + 2 事实/信源 + 1 问题池 + 4 文章 + 2 跨 + 3 发布 + 1 claim 落盘）', () => {
+      assert.equal(CEO_TOOLS_V2.length, 22, '应有 22 个 tool');
     });
 
     it('tool name 全部唯一（无重复注册）', () => {

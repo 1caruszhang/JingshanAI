@@ -1,11 +1,11 @@
 /**
  * ceoToolsV2.ts
  *
- * #183 (Phase B3 / ADR-0002): v2 CEO 20 个直调工具的注册入口。
+ * #183 (Phase B3 / ADR-0002): v2 CEO 22 个直调工具的注册入口。
  *
- * 按 T3 §6.2 表分 7 类（4 读取 + 4 写入 + 2 事实/信源 + 1 问题池 + 4 文章 freehand +
- * 2 跨 artifact + 3 发布/可见性）。Phase B 优先完整接通 article 链路（commit_article
- * 已在 #181 落地）；其余工具按"复用现有 service vs. 结构化占位"分两档：
+ * 按 T3 §6.2 表分 7 类（5 读取 + 4 写入 + 2 事实/信源 + 1 问题池 + 4 文章 freehand +
+ * 2 跨 artifact + 3 发布/可见性 + 1 claim 落盘）。Phase B 优先完整接通 article 链路
+ * （commit_article 已在 #181 落地）；其余工具按"复用现有 service vs. 结构化占位"分两档：
  *
  *   - **完整接通**（DB 真写）：read_project_state / read_facts / read_articles /
  *     read_knowledge / create_project / upsert_brand_profile / update_workflow_state /
@@ -31,6 +31,7 @@ import type {BrandConfig} from '@/types/domain';
 import {readProjectStateTool} from './readProjectState.ts';
 import {commitArticleTool} from './commitArticle.ts';
 import {updateWorkflowStateTool} from './updateWorkflowState.ts';
+import {persistClaimsTool, readClaimsTool} from './claimPersistence.ts';
 
 import {createProject} from '../../../projectService.ts';
 import {updateBrandConfig} from '../../../brandConfigService.ts';
@@ -765,15 +766,17 @@ export const triggerVisibilityCheckTool = tool(
   },
 );
 
-// ── 汇总导出（20 个工具）──────────────────────────────────────────────────────
+// ── 汇总导出（22 个工具）──────────────────────────────────────────────────────
 
 /**
- * v2 CEO 全量工具列表（20 个）。
+ * v2 CEO 全量工具列表（22 个）。
  *
  * 按 T3 §6.2 表组织：
- *   - 状态读取（4）：read_project_state / read_facts / read_articles / read_knowledge
+ *   - 状态读取（5）：read_project_state / read_facts / read_articles / read_claims /
+ *     read_knowledge
  *   - 状态写入（4）：upsert_brand_profile / create_project / apply_review_decision⚡ /
  *     update_workflow_state
+ *   - claim 落盘（1）：persist_claims⚡（#199——审核链断点修复，先删后插 idempotent）
  *   - 事实/信源采纳（2）：review_fact⚡ / adopt_source⚡
  *   - 问题池落盘（1）：select_question⚡
  *   - 文章 freehand（4）：commit_article⚡ / update_article / delete_article⚡ / rewrite_section
@@ -783,15 +786,17 @@ export const triggerVisibilityCheckTool = tool(
  * ⚡ = HITL tool（runtime 顶层 interruptOn Map 配 InterruptOnConfig，调时自动 interrupt）。
  */
 export const CEO_TOOLS_V2: StructuredTool[] = [
-  // 状态读取（4）
+  // 状态读取（5）
   readProjectStateTool,
   readFactsTool,
   readArticlesTool,
+  readClaimsTool,
   readKnowledgeTool,
   // 状态写入（4）
   upsertBrandProfileTool,
   createProjectTool,
   applyReviewDecisionTool,
+  persistClaimsTool,
   updateWorkflowStateTool,
   // 事实/信源采纳（2）
   reviewFactTool,

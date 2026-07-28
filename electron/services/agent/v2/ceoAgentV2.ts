@@ -111,9 +111,10 @@ export interface RunCeoAgentV2Options {
 // ── HITL Map（T3 §1.2 per-tool 全配 InterruptOnConfig）─────────────────────────
 
 /**
- * 8 个 HITL tool 的 InterruptOnConfig。
+ * 9 个 HITL tool 的 InterruptOnConfig。
  *
  * #183 / Phase B3：从骨架期 1 个（commit_article）扩到全 8 个，对齐 T3 §1.2 表。
+ * #199 / Phase C 补丁：加 persist_claims（claim 落盘），扩到 9 个。
  * 字段（langchain InterruptOnConfig spec）：
  *   - allowedDecisions: 'approve'/'reject' 通用；'edit' 允许改 args（仅 commit_article
  *     与 select_question——用户可能改 articleType 或选少几条问题）
@@ -121,7 +122,7 @@ export interface RunCeoAgentV2Options {
  *     审批内容（含真实 args 字段值如 projectId / articleType）。函数形式比静态字符串
  *     好——args 在调用时才确定，函数能动态拼装（修 code-review 标准 #2 误改的回归）
  *
- * 8 个 HITL tool：
+ * 9 个 HITL tool：
  *   ① commit_article（⚡approve/reject/edit——edit 改 articleType / draft）
  *   ② delete_article（⚡approve/reject——软删不可恢复）
  *   ③ review_fact（⚡approve/reject——确认/拒绝事实）
@@ -130,6 +131,7 @@ export interface RunCeoAgentV2Options {
  *   ⑥ execute_publish（⚡approve/reject——执行发布）
  *   ⑦ select_question（⚡approve/reject/edit——edit 改 questionIds）
  *   ⑧ add_planned_records（⚡approve/reject——创建 publish_records）
+ *   ⑨ persist_claims（⚡approve/reject——落 claim 到 article_claims，先删后插）
  *
  * #179/T4 code-review fix #4：每个 entry 必须有 description（UI 卡片渲染必需）。
  */
@@ -165,6 +167,15 @@ const HITL_MAP: Record<string, {
         ? `终审文章 #${args.artifactId ?? '?'}（${args.stage ?? '?'}，${args.passed ? '通过→approved' : '拒绝→rejected'}）`
         : `${args.stage === 'geo' ? 'GEO' : '事实'}审核文章 #${args.artifactId ?? '?'}（${args.passed ? '通过' : '拒绝'}，写 ${args.stage === 'claim' ? (args.passed ? 'claim_reviewed' : 'claim_rejected') : args.passed ? 'geo_reviewed' : 'geo_rejected'}）`,
   },
+  persist_claims: {
+    allowedDecisions: ['approve', 'reject'],
+    // #199 claim 落盘：描述文案反映 artifactId + claimCount + 先删后插语义，
+    // 让用户在审批卡片一眼看清本次落多少条 claim + 是 idempotent 覆盖写。
+    description: (args) => {
+      const claims = (args.claims as unknown[] | undefined) ?? [];
+      return `落盘 ${claims.length} 条 claim 到文章 #${args.artifactId ?? '?'}（先删后插 idempotent，写 article_claims + article_claim_sources）`;
+    },
+  },
   execute_publish: {
     allowedDecisions: ['approve', 'reject'],
     description: (args) => {
@@ -187,6 +198,20 @@ const HITL_MAP: Record<string, {
     },
   },
 };
+
+/**
+ * 【仅测试用】返回 HITL_MAP 的只读视图。
+ *
+ * HITL_MAP 是本模块内部常量（不直接导出），但 #199 结构契约测试需断言 persist_claims
+ * 在 MAP 内、read_claims 不在。命名前缀 `__` 对齐项目惯例（__setDeepAgentFactoryV2 等）。
+ * 返回 readonly 防止测试误改。
+ */
+export function __getHITLMap(): Readonly<Record<string, {
+  allowedDecisions: ReadonlyArray<'approve' | 'reject' | 'edit'>;
+  description: (args: ToolCallArgs) => string;
+}>> {
+  return HITL_MAP;
+}
 
 // ── CEO v2 system prompt（Phase B3：完整 20 tool + 8 subagent + 8 HITL）──────
 //
